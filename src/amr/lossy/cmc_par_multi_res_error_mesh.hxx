@@ -70,6 +70,7 @@ private:
     void GatherTreeElementsOffsetAndErrors(t8_forest_t mesh, const uint64_t* permitted_abs_error_ptr);
     void ReconstructErrorMesh(t8_forest_t root_level_mesh, const uint64_t* encoded_error_mesh_start_ptr);
     t8_forest_t ReconstructCoarseMesh(t8_forest_t root_level_mesh, const std::vector<uint64_t>& global_elems_per_level, cmc::bits::vector_view encoded_mesh_view);
+    int32_t ComputeNumObligatoryCoarseningSteps(const t8_forest_t mesh, const int32_t num_data_per_elem) const;
 
     MPI_Comm comm_{MPI_COMM_NULL};
     int comm_rank_{0}, comm_size_{0};
@@ -567,6 +568,34 @@ EvaluateInitialErrors(t8_forest_t base_mesh, const std::vector<ErrorDomain>& err
     return init_permitted_abs_errors;
 }
 
+inline int32_t
+ErrorMesh::ComputeNumObligatoryCoarseningSteps(const t8_forest_t mesh, const int32_t num_data_per_elem) const
+{
+    const int mesh_dimensionality = t8_cmesh_get_dimension(t8_forest_get_cmesh (mesh));
+    if ((num_data_per_elem == 1) ||
+        (mesh_dimensionality == 1 && num_data_per_elem <= 16) ||
+        (mesh_dimensionality == 2 && num_data_per_elem <= 2))
+    {
+        /* We enforce three coarsening iterations in case of one data point per element */
+        return 3;
+    } else if ((mesh_dimensionality == 1 && num_data_per_elem <= 32) ||
+               (mesh_dimensionality == 2 && num_data_per_elem <= 8) ||
+               (mesh_dimensionality == 3 && num_data_per_elem <= 4))
+    {
+        /* In case there are already some */
+        return 2;
+    } else if ((mesh_dimensionality == 1 && num_data_per_elem <= 64) ||
+               (mesh_dimensionality == 2 && num_data_per_elem <= 32) ||
+               (mesh_dimensionality == 3 && num_data_per_elem <= 27))
+    {
+        return 1;
+    } else
+    {
+        /* If the data */
+        return 0;
+    }
+}
+
 template <typename T>
 std::pair<t8_forest_t, std::vector<bfloat16_t>>
 ErrorMesh::GetCoarseErrors(t8_forest_t base_mesh, const std::vector<ErrorDomain>& error_domains, const std::span<T>& init_data, const int num_data_per_elem)
@@ -607,7 +636,7 @@ ErrorMesh::GetCoarseErrors(t8_forest_t base_mesh, const std::vector<ErrorDomain>
     sc_array_destroy(out_data);
 
     /* Next, we perform some more obligatory coarsening iterations */
-    constexpr int num_coarsening_iterations = ErrorMesh::kNumObligatoryCoarseningIterations;
+    const int num_coarsening_iterations = this->ComputeNumObligatoryCoarseningSteps(base_mesh, num_data_per_elem);
 
     t8_forest_t mesh = init_mesh;
     std::vector<bfloat16_t> permitted_abs_errors = std::move(partitioned_data);
