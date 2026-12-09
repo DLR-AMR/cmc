@@ -116,7 +116,7 @@ struct CompressionInfoStruct
         return shared_data_init_ptr + offset;
     }
 
-    SizeType GetOffsetPartitionTable() const {return sizeof(SizeType) * (15 + global_level_bytes.size() + global_num_elem_indications_step.size())
+    SizeType GetOffsetPartitionTable() const {return sizeof(SizeType) * (16 + global_level_bytes.size() + global_num_elem_indications_step.size())
                                                      + kNumCharsVariableName * sizeof(char)
                                                      + (this->data_per_dim > 1 ? sizeof(SizeType) * (((dimensionality * GetNumPointsPerElem(data_per_dim, dimensionality)) / 2) + ((dimensionality * GetNumPointsPerElem(data_per_dim, dimensionality)) % 2 != 0 ? 1 : 0)) : 0);}
 
@@ -135,6 +135,7 @@ struct CompressionInfoStruct
     SizeType pack_size{0};
     std::vector<SizeType> global_level_bytes;
     std::vector<SizeType> global_num_elem_indications_step; 
+    SizeType global_num_initial_elements{0};
     SizeType partition_table_size{0};
     SizeType mesh_compression_huffman_codes{0};
     SizeType intra_elem_compression_huffman_codes{0};
@@ -216,6 +217,9 @@ ConstructCompressionInfoStruct(const std::vector<uint64_t>& encoded_preamble)
         info.global_num_elem_indications_step.push_back(cmc::bits::ConvertBigEndianToNativeEndianness<SizeType>(*(start_ptr + offset)));
         ++offset;
     }
+
+    info.global_num_initial_elements = cmc::bits::ConvertBigEndianToNativeEndianness<SizeType>(*(start_ptr + offset));
+    ++offset;
 
     info.partition_table_size = cmc::bits::ConvertBigEndianToNativeEndianness<SizeType>(*(start_ptr + offset));
     ++offset;
@@ -327,6 +331,9 @@ DecodeCompressionInfoStruct(CompressionInfoStruct& encoded_info)
         ++offset;
     }
 
+    encoded_info.global_num_initial_elements = cmc::bits::ConvertBigEndianToNativeEndianness<SizeType>(*(encoded_info.shared_data_init_ptr + offset));
+    ++offset;
+
     encoded_info.partition_table_size = cmc::bits::ConvertBigEndianToNativeEndianness<SizeType>(*(encoded_info.shared_data_init_ptr + offset));
     ++offset;
 
@@ -390,7 +397,7 @@ PrintCompressionInfo(const std::vector<uint64_t>& encoded_preamble, const std::s
     cmc_global_msg("\t Name: ", reinterpret_cast<const char*>(info.name.data()));
     cmc_global_msg("\t DataType: ", info.data_type);
     cmc_global_msg("\t Dimensionality: ", info.dimensionality, "D");
-    cmc_global_msg("\t Data Per Dimension: ", info.data_per_dim);
+    cmc_global_msg("\t Intra Elem Data Per Dimension: ", info.data_per_dim);
     cmc_global_msg("\t Compression Communicator Size: ", info.compression_comm_size);
     cmc_global_msg("\t Compression Scheme: ", info.compression_scheme);
     cmc_global_msg("\t Mesh Compression LVLs: ", info.mesh_compression_levels);
@@ -405,19 +412,21 @@ PrintCompressionInfo(const std::vector<uint64_t>& encoded_preamble, const std::s
 
     if (info.intra_elem_compression_levels > 0)
     {
-        cmc_global_msg("\t\t Intra Elem Compression Byte Counts: ", info.global_level_bytes.back(), " bytes");
+        cmc_global_msg("\t Intra Elem Compression Byte Counts: ", info.global_level_bytes.back(), " bytes");
     }
 
-    cmc_global_msg("\t Mesh Compression Global Element Count (size: ", info.global_num_elem_indications_step.size(), "): ");
+    cmc_global_msg("\t Mesh Compression Global Element Count:");
     for (SizeType lvl_idx{0}; lvl_idx < info.mesh_compression_levels - 1; ++lvl_idx)
     {
         cmc_global_msg("\t\t Level ", lvl_idx, ": ", info.global_num_elem_indications_step[lvl_idx], " elements");
     }
+    cmc_global_msg("\t\t Level ", info.mesh_compression_levels - 1, ": ", info.global_num_initial_elements, " elements");
+
     cmc_global_msg("\t Partition Table Byte Count: ", info.partition_table_size, " bytes");
 
     for (SizeType lvl_idx{0}; lvl_idx < info.mesh_compression_levels; ++lvl_idx)
     {
-        const int offset = 15 + info.global_level_bytes.size() + info.global_num_elem_indications_step.size()
+        const int offset = 16 + info.global_level_bytes.size() + info.global_num_elem_indications_step.size()
                           + (kNumCharsVariableName * sizeof(char)) / sizeof(uint64_t)
                           + (info.data_per_dim > 1 ? (((info.dimensionality * GetNumPointsPerElem(info.data_per_dim, info.dimensionality)) / 2) + ((info.dimensionality * GetNumPointsPerElem(info.data_per_dim, info.dimensionality)) % 2 != 0 ? 1 : 0)) : 0)
                           + lvl_idx * info.compression_comm_size * 2;
@@ -1826,7 +1835,7 @@ DecompressionVariableMultiData<T, DIM, N>::SetStartPositionForIntraElemStreamDec
     }
 }
 
-template<FourByteArithmeticType T, int32_t DIM, int32_t N>
+template<ArithmeticType T, int32_t DIM, int32_t N>
 requires Dimension<DIM>
 struct RefinementIntraElementData
 {
@@ -1945,7 +1954,7 @@ PerformElementDecoding(cmc::bits::StreamDecoder<SymbolType>& stream_decoder, con
     return predictions;
 }
 
-template<FourByteArithmeticType T, int32_t DIM, int32_t N>
+template<ArithmeticType T, int32_t DIM, int32_t N>
 requires Dimension<DIM>
 inline void
 RefinementIntraElementData<T, DIM, N>::PerformRefinement(const int coarse_value_id, const float permitted_abs_error, const std::vector<cmc::util::idw::Coordinate<DIM>>& reference_coordinates)
@@ -1976,9 +1985,6 @@ DecompressionVariableMultiData<T, DIM, N>::DecodeIntraElementSteps()
     /****** Get the correct view on this level for each process ******/
     /* Get the Level partition information */
     const std::vector<LevelPartition> intra_level_data_partition = this->compression_info_.GetLevelPartition(num_mesh_compression_levels + intra_lvl);
-
-    cmc_global_msg("First intra elem data partiition, elem_off: ", intra_level_data_partition.front().elem_offset , ", coding_byte_offset: ", intra_level_data_partition.front().coding_byte_offset);
-    cmc_global_msg("Second intra elem data partiition, elem_off: ", intra_level_data_partition[1].elem_offset , ", coding_byte_offset: ", intra_level_data_partition[1].coding_byte_offset);
 
     /* Get the global offset of the first element */
     const SizeType mesh_offset = (SizeType) t8_forest_get_first_local_leaf_element_id(mesh_.GetMesh());
