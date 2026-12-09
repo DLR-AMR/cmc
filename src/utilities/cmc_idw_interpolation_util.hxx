@@ -60,6 +60,10 @@ template <ArithmeticType T, int32_t DIM>
 requires Dimension<DIM>
 struct PointData
 {
+    PointData() = default;
+    PointData(const T value, const Coordinate<DIM>& coords)
+    : data{value}, coordinates(coords) {}
+    
     T data{};
     Coordinate<DIM> coordinates;
 };
