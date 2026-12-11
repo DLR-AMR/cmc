@@ -438,7 +438,7 @@ CompressionVariableMultiData<T, DIM, N>::PerformIntraElementCompression()
     /* In case more than a single value is given on each element */
     if constexpr (N > 1)
     {
-        cmc::cmc_global_msg("The intra-element compression starts...");
+        cmc::cmc_debug_msg("The intra-element compression starts...");
 
         /* Store the partitioning of the intra element compression */
         this->level_partitioning_info_.emplace_back(static_cast<uint64_t>(this->mesh_.GetNumberLocalElements()));
@@ -507,7 +507,7 @@ CompressionVariableMultiData<T, DIM, N>::PerformIntraElementCompression()
         /* Store the encoding length */
         this->level_partitioning_info_.back().num_bytes_encoding = this->intra_element_encoded_data_.size() * sizeof(uint64_t);
 
-        cmc::cmc_global_msg("The intra-element compression has been completed.");
+        cmc::cmc_debug_msg("The intra-element compression has been completed.");
     } else
     {
         /* Just copy the data over and start the normal extraction process */
