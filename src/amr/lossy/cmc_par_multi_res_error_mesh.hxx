@@ -62,7 +62,6 @@ public:
     void DestructErrorMeshCollectively();
 
     constexpr static float kCoarseningRelTolerance = 0.1;
-    constexpr static int kNumObligatoryCoarseningIterations = 3;
 
 private:
     template <typename T> void CreateErrorMesh(t8_forest_t init_mesh, const std::vector<ErrorDomain>& error_domains, const std::span<T>& init_data, const int num_data_per_elem);

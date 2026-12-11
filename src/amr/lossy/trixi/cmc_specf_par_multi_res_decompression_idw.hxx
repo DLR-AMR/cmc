@@ -50,13 +50,13 @@ private:
 
     /* Mesh Compression routines */
     t8_forest_t RepartitionInitMesh(t8_forest_t adapted_forest);
-    void RepartitionData(t8_forest_t adapted_forest, t8_forest_t partitioned_forest);
     void DecodeRootLevelValues();
     void SetStartPositionForStreamDecoder(cmc::bits::StreamDecoder<SymbolType>& stream_decoder, const cmc::bits::vector_view level_encoding, const cmc::bits::vector_view lvl_mesh, const std::vector<LevelPartition>& level_partition_info, const SizeType mesh_offset, const SizeType num_local_elems);
     void DecodeMeshCompressionSteps();
     std::pair<t8_forest_t, std::vector<T>> RepartitionForRefinementIteration(t8_forest_t mesh, std::vector<T>& data);
     void CreateGhostLayerOnMesh();
     void ReconstructErrorMesh();
+    void TrimDataToMeshLocalElementsOnly();
 
     /* General implmentation for the intra-element compression */
     void SetStartPositionForIntraElemStreamDecoder(cmc::bits::StreamDecoder<SymbolType>& stream_decoder, const cmc::bits::vector_view level_encoding, const std::vector<LevelPartition>& level_partition_info, const SizeType mesh_offset, const SizeType num_local_elems);

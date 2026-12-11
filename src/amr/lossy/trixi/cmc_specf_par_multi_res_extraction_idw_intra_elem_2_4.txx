@@ -178,7 +178,7 @@ requires ((DIM == 2) && (N == 4))
         constexpr std::array<int32_t, IntraElemSpecfEncodingData<T, kDimTwo, kPPDFour>::kNumStage2ControlPoints()> mask = IntraElemSpecfEncodingData<T, kDimTwo, kPPDFour>::GetStage2ControlValuesMask();
         
         /* Get the initial DOFs at those positions */
-        std::array<int32_t, IntraElemSpecfEncodingData<T, kDimTwo, kPPDFour>::kNumStage2ControlPoints()> values{};
+        std::array<T, IntraElemSpecfEncodingData<T, kDimTwo, kPPDFour>::kNumStage2ControlPoints()> values{};
         for (int idx{0}; idx < IntraElemSpecfEncodingData<T, kDimTwo, kPPDFour>::kNumStage2ControlPoints(); ++idx)
         {
             values[idx] = elem_data[mask[idx]];
@@ -197,10 +197,8 @@ requires ((DIM == 2) && (N == 4))
 
 template<ArithmeticType T>
 inline std::pair<T, SymbolType>
-ProcessPrediction_2_6(const T prediction, const T init_value, const float permitted_abs_error)
+ProcessPrediction_2_4(const T prediction, const T init_value, const float permitted_abs_error)
 {
-    cmc_assert(pred_idx >= M);
-
     /* Compute the abslute residual */
     const T residual = GetAbsResidual<T>(prediction, init_value);
 
@@ -237,8 +235,6 @@ IntraElemSpecfEncodingData<T, DIM, N>
 ComputeIntraElementEncoding(const T single_val, const std::span<const T>& init_data, const float permitted_abs_error, const std::vector<cmc::util::idw::Coordinate<DIM>>& reference_coordinates)
 requires (DIM == 2 && N == 4)
 {
-    cmc_assert(kNumIntraElemControlValues<DIM> == control_values.size());
-
     /* Allocate memory for the intra element compression computations */
     IntraElemSpecfEncodingData<T, DIM, N> intra_elem_coding;
 
@@ -257,7 +253,7 @@ requires (DIM == 2 && N == 4)
         for (int pred_idx{0}; pred_idx < kNumStage1Predictions; ++pred_idx)
         {
             /* Compute the quantization bin and the de-quantized value which will utilized in the reconstruction */
-            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_6<T>(single_val, decompressed_values[stage1_prediction_idx[pred_idx]], permitted_abs_error);
+            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_4<T>(single_val, decompressed_values[stage1_prediction_idx[pred_idx]], permitted_abs_error);
 
             /* Store the decompressed value */
             decompressed_values[stage1_prediction_idx[pred_idx]] = decompressed_value;
@@ -283,7 +279,7 @@ requires (DIM == 2 && N == 4)
             const T prediction = cmc::par::lossy::idw::util::ComputePrediction<T>(prediction_control_values, reference_coordinates[stage2_prediction_idx[pred_idx]]);
 
             /* Compute the quantization bin and the de-quantized value which will utilized in the reconstruction */
-            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_6<T>(prediction, decompressed_values[stage2_prediction_idx[pred_idx]], permitted_abs_error);
+            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_4<T>(prediction, decompressed_values[stage2_prediction_idx[pred_idx]], permitted_abs_error);
 
             /* Store the decompressed value */
             decompressed_values[stage2_prediction_idx[pred_idx]] = decompressed_value;
@@ -310,7 +306,7 @@ requires (DIM == 2 && N == 4)
             const T prediction = cmc::par::lossy::idw::util::ComputePrediction<T>(prediction_control_values, reference_coordinates[stage3_prediction_idx[pred_idx]]);
 
             /* Compute the quantization bin and the de-quantized value which will utilized in the reconstruction */
-            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_6<T>(prediction, decompressed_values[stage3_prediction_idx[pred_idx]], permitted_abs_error);
+            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_4<T>(prediction, decompressed_values[stage3_prediction_idx[pred_idx]], permitted_abs_error);
 
             /* Store the decompressed value */
             decompressed_values[stage3_prediction_idx[pred_idx]] = decompressed_value;
@@ -336,7 +332,7 @@ requires (DIM == 2 && N == 4)
             const T prediction = cmc::par::lossy::idw::util::ComputePrediction<T>(prediction_control_values, reference_coordinates[init_prediction_idx[pred_idx]]);
 
             /* Compute the quantization bin and the de-quantized value which will utilized in the reconstruction */
-            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_6<T>(prediction, decompressed_values[init_prediction_idx[pred_idx]], permitted_abs_error);
+            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_4<T>(prediction, decompressed_values[init_prediction_idx[pred_idx]], permitted_abs_error);
 
             /* Store the decompressed value */
             decompressed_values[init_prediction_idx[pred_idx]] = decompressed_value;
@@ -352,7 +348,7 @@ requires (DIM == 2 && N == 4)
 template<ArithmeticType T, int32_t DIM, int32_t N>
 template<vector_iterator Iter>
 void
-CompressionVariableMultiData<T, DIM, N>::PerformIntraElementCompression(std::vector<T>& elem_avg_data, [[maybe_unused]] Iter intra_elem_data_lvl, const SizeType partition_bound)
+CompressionVariableMultiData<T, DIM, N>::PerformIntraElementCompression(std::vector<T>& elem_avg_data, [[maybe_unused]] Iter intra_elem_data_lvl, [[maybe_unused]] const SizeType partition_bound)
 requires (DIM == 2 && N == 4)
 {
     using TVector = std::iter_value_t<Iter>;
@@ -361,49 +357,12 @@ requires (DIM == 2 && N == 4)
      * since the data_pyramid_ has not been extended in this specification */
 
     /* Get the current mesh with one value per element */
-    t8_forest_t mesh = this->mesh_.GetMesh();
+    t8_forest_t init_mesh = this->mesh_.GetMesh();
 
     /* Get the number of current mesh elements */
-    const t8_locidx_t current_local_elems = t8_forest_get_local_num_leaf_elements(mesh);
+    [[maybe_unused]] const t8_locidx_t current_local_elems = t8_forest_get_local_num_leaf_elements(init_mesh);
 
     cmc_assert(current_local_elems == static_cast<t8_locidx_t>(elem_avg_data.size()));
-
-    /* Create an sc_array_t wrapper of the variable's local element data */
-    sc_array_t* in_data = sc_array_new_data (static_cast<void*>(elem_avg_data.data()), sizeof(T), current_local_elems);
-
-    /* Keep the not-partitioned forest */
-    t8_forest_ref(mesh);
-
-    t8_forest_t init_mesh;
-    t8_forest_init (&init_mesh);
-
-    /* Set the forest for partitioning */
-    t8_forest_set_partition (init_mesh, mesh, 0);
-
-    /* Set the partition bound explicitly */
-    t8_forest_set_partition_offset (init_mesh, static_cast<t8_gloidx_t>(partition_bound));
-
-    /* Commit the forest, this step will perform the partitioning and ghost layer creation. */
-    t8_forest_commit (init_mesh);
-    
-    /* Get the number of local elements after partitioning */
-    const t8_locidx_t num_local_elements = t8_forest_get_local_num_leaf_elements(init_mesh);
-
-    /* Allocate an output vector for the partitioned data */
-    std::vector<T> partitioned_data(num_local_elements);
-
-    /* Create a wrapper for the freshly allocated partitioned data */
-    sc_array_t* out_data = sc_array_new_data (static_cast<void*>(partitioned_data.data()), sizeof(T), num_local_elements);
-
-    /* Partition the variables local element data */
-    t8_forest_partition_data(mesh, init_mesh, in_data, out_data);
-
-    /* Destroy the array wrappers */
-    sc_array_destroy(in_data);
-    sc_array_destroy(out_data);
-
-    /* Free the former forest */
-    t8_forest_unref(&mesh);
 
     int elem_offset{0};
     int init_value_offset{0};
@@ -452,9 +411,6 @@ requires (DIM == 2 && N == 4)
             init_value_offset += IntraElemSpecfEncodingData<T, DIM, N>::kNumDataPerElem();
         }
     }
-
-    /* Store the final mesh after compression */
-    this->mesh_.SetMesh(init_mesh);
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>

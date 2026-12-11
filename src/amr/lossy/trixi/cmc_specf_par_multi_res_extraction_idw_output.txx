@@ -48,6 +48,20 @@ GetPartitionTableSize(const int mesh_compression_levels, const bool has_intra_el
     return sizeof(SizeType) * 2 * (mesh_compression_levels + (has_intra_element_compression ? 1 : 0)) * comm_size;
 }
 
+inline SizeType
+ComputeGlobalMeshEncodingLength(const std::vector<SizeType> global_elems_per_level)
+{
+    SizeType num_values{0};
+    for (auto lvl_iter = global_elems_per_level.begin(); lvl_iter != global_elems_per_level.end(); ++lvl_iter)
+    {
+        num_values += (*lvl_iter) / (sizeof(uint64_t) * cmc::bits::kCharBit) + ((*lvl_iter) % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0);
+    }
+
+    cmc::cmc_debug_msg("Number of bytes for global mesh encoding: ", num_values);
+    
+    return num_values;
+}
+
 template<ArithmeticType T, int32_t DIM, int32_t N>
 void
 CompressionVariableMultiData<T, DIM, N>::AppendVariableHeaderToStream(std::vector<uint64_t>& stream, const SizeType global_byte_count, const SizeType start_root_level_encoding_offset,
@@ -78,7 +92,7 @@ CompressionVariableMultiData<T, DIM, N>::AppendVariableHeaderToStream(std::vecto
     int name_char_count{7}, val_idx{0};
     for (size_t idx{0}; idx < this->name_.size() && idx < kNumCharsVariableName; ++idx)
     {
-        var_name[val_idx] |= (static_cast<SizeType>(this->name_[idx]) << (cmc::bits::kCharBit * name_char_count));
+        var_name[val_idx] |= (static_cast<SizeType>(static_cast<unsigned char>(this->name_[idx])) << (cmc::bits::kCharBit * name_char_count));
         --name_char_count;
         if (name_char_count < 0)
         {
@@ -145,7 +159,8 @@ CompressionVariableMultiData<T, DIM, N>::AppendVariableHeaderToStream(std::vecto
     stream.push_back(cmc::bits::ConvertToBigEndian<SizeType>(this->serialized_intra_element_entropy_dictionary_.size() * sizeof(uint64_t)));
 
     /* Store the length of the global mesh encoding */
-    cmc_assert(not this->global_mesh_encoding_.empty());
+    cmc_assert(this->global_mesh_encoding_.size() == ComputeGlobalMeshEncodingLength(this->num_elements_per_level_));
+
     stream.push_back(cmc::bits::ConvertToBigEndian<SizeType>(static_cast<SizeType>(this->global_mesh_encoding_.size() * sizeof(uint64_t))));
 
     /* Store the length if the global error mesh encoding */
@@ -275,20 +290,6 @@ CompressionVariableMultiData<T, DIM, N>::AdjustLevelMeshEncodings(const std::vec
     return offseted_level_mesh_encodings;
 }
 
-inline SizeType
-ComputeGlobalMeshEncodingLength(const std::vector<SizeType> global_elems_per_level)
-{
-    SizeType num_values{0};
-    for (auto lvl_iter = global_elems_per_level.begin(); lvl_iter != global_elems_per_level.end(); ++lvl_iter)
-    {
-        num_values += (*lvl_iter) / (sizeof(uint64_t) * cmc::bits::kCharBit) + ((*lvl_iter) % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0);
-    }
-
-    cmc::cmc_debug_msg("Number of bytes for global mesh encoding: ", num_values);
-    
-    return num_values;
-}
-
 template<ArithmeticType T, int32_t DIM, int32_t N>
 std::vector<PartitionInfo>
 CompressionVariableMultiData<T, DIM, N>::GatherPartitionInfo()
@@ -326,8 +327,6 @@ CompressionVariableMultiData<T, DIM, N>::GatherPartitionInfo()
     std::vector<SizeType> elems_per_level;
     elems_per_level.reserve(this->coarsening_indications_.size());
 
-    cmc_assert(num_levels >= 1);
-
     for (int lvl_idx{0}; lvl_idx < num_levels; ++lvl_idx)
     {
         SizeType global_elems_level{0};
@@ -354,7 +353,6 @@ CompressionVariableMultiData<T, DIM, N>::CollectMeshEncodingOnTheRootRank(const 
     /* Compute the number of mesh encoding levels */
     const int num_levels = this->coarsening_indications_.size();
     cmc_assert(num_levels == static_cast<int>(num_global_mesh_encoding_steps) - 1);
-    cmc_assert(num_levels >= 1);
 
     if (this->comm_rank_ != kRootRank)
     {
@@ -513,6 +511,9 @@ CompressionVariableMultiData<T, DIM, N>::ComputeGlobalFileSize(const std::vector
     /* Start encoding offset */
     uint64_t current_byte_offset{start_encoding_offset_};
 
+    /* Define an iterator to the local encoded data */
+    auto lvl_iter = levelwise_encoded_data_.begin();
+
     /* Determine process-locally the offsets writing the data to the file */
     for (int mesh_lvl_idx{0}; mesh_lvl_idx < num_global_mesh_encoding_steps; ++mesh_lvl_idx)
     {
@@ -629,9 +630,6 @@ CompressionVariableMultiData<T, DIM, N>::GenerateOuputStreams(const std::vector<
                 
                 /* Overwrite the vector from which the data has been moved */
                 this->intra_elem_encoded_data_ = std::vector<uint64_t>();
-
-                /* Move to the next local encoded stream */
-                ++lvl_iter;
             } else
             {
                 /* In case, it is not this processes turn to write data, we just add to the offset */
@@ -654,7 +652,7 @@ CompressionVariableMultiData<T, DIM, N>::GenerateOuputStreams(const std::vector<
 
         /* Allocate a new vector which collects the start stream for the root rank */
         std::vector<uint64_t> root_rank_start_stream;
-        root_rank_start_stream.reserve(start_encoding_offset_ + this->output_streams_[0].data_stream.size());
+        root_rank_start_stream.reserve(start_encoding_offset_ / sizeof(uint64_t) + this->output_streams_[0].data_stream.size());
 
         /* Append the variable header */
         this->AppendVariableHeaderToStream(root_rank_start_stream, this->global_compressed_byte_count_, start_encoding_offset_, num_global_mesh_encoding_steps, global_bytes_per_level);

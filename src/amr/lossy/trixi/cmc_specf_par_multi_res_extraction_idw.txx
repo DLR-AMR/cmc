@@ -1,7 +1,11 @@
 /* Include the member functions for the intra-element compression */
-#include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem.txx"
+
+constexpr int32_t kDimTwo = 2;
+constexpr int32_t kDimThree = 3;
+
 #include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem_2_4.txx"
 #include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem_2_6.txx"
+#include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem.txx"
 
 /* Include the member function for writing the compressed output data */
 #include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_output.txx"
@@ -616,6 +620,11 @@ template<ArithmeticType T, int32_t DIM, int32_t N>
 void
 CompressionVariableMultiData<T, DIM, N>::Compress()
 {
+    if (this->is_already_compressed_) [[unlikely]]
+    {
+        cmc_err_msg("The variable has already been compressed!");
+    }
+
     cmc_global_msg("The lossy multi-resolution compression of the Trixi variable ", this->name_, " starts.");
 
     /* Potentially, gather the maximum present element level */
@@ -724,6 +733,9 @@ CompressionVariableMultiData<T, DIM, N>::Compress()
     this->error_mesh_->DestructErrorMeshCollectively();
 
     cmc_global_msg("The lossy multi-resolution compression of variable ", this->name_, " has been completed.");
+
+    /* Set the flag, that the compression has been carried out */
+    this->is_already_compressed_ = true;
 }
 
 template<ArithmeticType T, int32_t DIM>

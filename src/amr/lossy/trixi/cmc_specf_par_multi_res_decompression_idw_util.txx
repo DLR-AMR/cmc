@@ -214,7 +214,7 @@ ConstructCompressionInfoStruct(const std::vector<uint64_t>& encoded_preamble)
     /* Decode the reference coordinates */
     if (info.data_per_dim > 1)
     {
-        const int num_coords_per_elem = info.data_per_dim * GetNumPointsPerElem(static_cast<int>(info.data_per_dim), static_cast<int>(info.dimensionality));
+        const int num_coords_per_elem = info.dimensionality * GetNumPointsPerElem(static_cast<int>(info.data_per_dim), static_cast<int>(info.dimensionality));
 
         static_assert(sizeof(uint32_t) == sizeof(float));
         std::vector<float> extracted_coords;
@@ -399,7 +399,7 @@ PrintCompressionInfo(const std::vector<uint64_t>& encoded_preamble, const std::s
 
     cmc_global_msg("\t Partition Table Byte Count: ", info.partition_table_size, " bytes");
 
-    for (SizeType lvl_idx{0}; lvl_idx < info.mesh_compression_levels; ++lvl_idx)
+    for (SizeType lvl_idx{0}; lvl_idx < info.mesh_compression_levels + info.intra_elem_compression_levels; ++lvl_idx)
     {
         const int offset = 16 + info.global_level_bytes.size() + info.global_num_elem_indications_step.size()
                           + (kNumCharsVariableName * sizeof(char)) / sizeof(uint64_t)

@@ -54,8 +54,13 @@ DecompressionVariableMultiData<T, DIM, N>::InquireCompressionInfo()
     MPICheckError(rv_shm_barrier);
 
     /* Setup the decoding start for this level correctly */
-    const SizeType num_preamble_vals = num_preamble_bytes / sizeof(uint64_t);
-    this->compression_info_.shared_data_init_ptr -= (this->shm_rank_ != kRootRank ? num_preamble_vals : 0);
+    //const SizeType num_preamble_vals = num_preamble_bytes / sizeof(uint64_t);
+    //this->compression_info_.shared_data_init_ptr -= (this->shm_rank_ != kRootRank ? num_preamble_vals : 0);
+    [[maybe_unused]] MPI_Aint root_mem_size{0};
+    [[maybe_unused]] int root_disp_unit{0};
+    const int rv_bp_root_rank = MPI_Win_shared_query(this->compression_info_.shared_data, kRootRank, &root_mem_size, &root_disp_unit,
+                                                     &(this->compression_info_.shared_data_init_ptr));
+    MPICheckError(rv_bp_root_rank);
 
     /* Decode and store the compression info struct */
     DecodeCompressionInfoStruct(this->compression_info_);
@@ -133,7 +138,13 @@ DecompressionVariableMultiData<T, DIM, N>::OpenSharedLevelDataWindow(const int l
     MPICheckError(rv_shm_barrier);
 
     /* Setup the decoding start for this level correctly */
-    const uint64_t* global_var_start = shm_mem - proc_offset_val_stream;
+    //const uint64_t* global_var_start = shm_mem - proc_offset_val_stream;
+    uint64_t* global_var_start{nullptr};
+    [[maybe_unused]] MPI_Aint root_mem_size{0};
+    [[maybe_unused]] int root_disp_unit{0};
+    const int rv_bp_root_rank = MPI_Win_shared_query(this->lvl_window_, kRootRank, &root_mem_size, &root_disp_unit,
+                                                     &(global_var_start));
+    MPICheckError(rv_bp_root_rank);
 
     return global_var_start;
 }

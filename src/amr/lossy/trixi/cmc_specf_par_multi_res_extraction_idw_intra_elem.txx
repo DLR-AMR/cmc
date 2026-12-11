@@ -1,9 +1,6 @@
 namespace cmc::par::lossy::multi_res::idw::trixi
 {
 
-constexpr int32_t kDimTwo = 2;
-constexpr int32_t kDimThree = 3;
-
 /**** General Implementations ****/
 
 /* Generic struct */
@@ -98,35 +95,31 @@ CompressionVariableMultiData<T, DIM, N>::CollectIntraElementPredictionPyramid(co
     std::copy_n(this->init_data_.begin(), this->init_data_.size(), std::back_inserter(initial_data));
     this->data_pyramid_.push_back(std::move(initial_data));
 
-    /* Only for N > 2, there is an additional prediction step for the intra element coding */
-    if constexpr (N > 2)
+    /* In the next step, we store the prediction coefficients in the pyramid */
+    constexpr int num_control_points = GetNumIntraElemControlValues<DIM>();
+
+    std::vector<T> first_lvl_data;
+    first_lvl_data.reserve(num_local_mesh_elems * num_control_points);
+
+    /* Get the array indices to extract the control values */
+    constexpr std::array<int, kNumIntraElemControlValues<DIM>> control_indices = GetControlValueIndices<DIM, N>();
+
+    int32_t data_offset{0};
+
+    for (int elem_idx{0}; elem_idx < num_local_mesh_elems; ++elem_idx)
     {
-        /* In the next step, we store the prediction coefficients in the pyramid */
-        constexpr int num_control_points = GetNumIntraElemControlValues<DIM>();
-
-        std::vector<T> first_lvl_data;
-        first_lvl_data.reserve(num_local_mesh_elems * num_control_points);
-
-        /* Get the array indices to extract the control values */
-        constexpr std::array<int, kNumIntraElemControlValues<DIM>> control_indices = GetControlValueIndices<DIM, N>();
-
-        int32_t data_offset{0};
-
-        for (int elem_idx{0}; elem_idx < num_local_mesh_elems; ++elem_idx)
+        /* Add the control values from this element to the prediction data */
+        for (int idx{0}; idx < kNumIntraElemControlValues<DIM>; ++idx)
         {
-            /* Add the control values from this element to the prediction data */
-            for (int idx{0}; idx < kNumIntraElemControlValues<DIM>; ++idx)
-            {
-                first_lvl_data.push_back(this->init_data_[data_offset + control_indices[idx]]);
-            }
-
-            /* Get the offset to the next element */
-            data_offset += integral_pow<DIM>(N);
+            first_lvl_data.push_back(this->init_data_[data_offset + control_indices[idx]]);
         }
 
-        /* Store the data in the prediction pyramid */
-        this->data_pyramid_.push_back(std::move(first_lvl_data));
+        /* Get the offset to the next element */
+        data_offset += integral_pow<DIM>(N);
     }
+
+    /* Store the data in the prediction pyramid */
+    this->data_pyramid_.push_back(std::move(first_lvl_data));
 
     constexpr int num_control_points = GetNumIntraElemControlValues<DIM>();
     

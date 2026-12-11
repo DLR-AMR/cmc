@@ -181,7 +181,7 @@ requires (DIM == 2 && N == 6)
     /* Predict the first stage with the average */
     {
         constexpr int kNumStage1Predictions = RefinementIntraElementData<T, DIM, N>::kNumStage1PredictionPoints();
-        constexpr std::array<int32_t, RefinementIntraElementData<T, DIM, N>::kNumStage1PredictionPoints()> stage1_prediction_idx =  IntraElemSpecfEncodingData<T, DIM, N>::GetStage1PredictionValuesMask();
+        constexpr std::array<int32_t, RefinementIntraElementData<T, DIM, N>::kNumStage1PredictionPoints()> stage1_prediction_idx =  RefinementIntraElementData<T, DIM, N>::GetStage1PredictionValuesMask();
         for (int pred_idx{0}; pred_idx < kNumStage1Predictions; ++pred_idx)
         {
             /* Get the entropy symbol */
