@@ -1,8 +1,4 @@
 /* Include the member functions for the intra-element compression */
-
-constexpr int32_t kDimTwo = 2;
-constexpr int32_t kDimThree = 3;
-
 #include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem_2_4.txx"
 #include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem_2_6.txx"
 #include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem.txx"
@@ -12,6 +8,9 @@ constexpr int32_t kDimThree = 3;
 
 namespace cmc::par::lossy::multi_res::idw::trixi
 {
+
+constexpr int32_t kDimTwo = 2;
+constexpr int32_t kDimThree = 3;
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
 CompressionVariableMultiData<T, DIM, N>::CompressionVariableMultiData(std::string name, t8_forest_t forest, const std::span<T> data, const std::vector<ErrorDomain>& error_domains, const std::vector<cmc::util::idw::Coordinate<DIM>>& reference_coordinates)

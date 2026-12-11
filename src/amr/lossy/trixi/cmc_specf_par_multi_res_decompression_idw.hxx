@@ -36,6 +36,13 @@ public:
     DecompressionVariableMultiData() = delete;
     DecompressionVariableMultiData(const std::string& file_name, const MPI_Comm comm, const t8_cmesh_t cmesh, const t8_scheme* scheme);
 
+    /* The decompressor cannot be copied or moved */
+    DecompressionVariableMultiData(const DecompressionVariableMultiData&) = delete;
+    DecompressionVariableMultiData& operator=(const DecompressionVariableMultiData&) = delete;
+    DecompressionVariableMultiData(DecompressionVariableMultiData&&) = delete;
+    DecompressionVariableMultiData& operator=(DecompressionVariableMultiData&&) = delete;
+
+    ~DecompressionVariableMultiData();
 
     //void Decompress(const int max_decompression_level = kMaxDecompressionLevelUndefined);
     void Decompress();

@@ -64,7 +64,23 @@ DecompressionVariableMultiData<T, DIM, N>::DecompressionVariableMultiData(const 
     mesh_.SetMesh(partitioned_forest);
 }
 
+template<ArithmeticType T, int32_t DIM, int32_t N>
+DecompressionVariableMultiData<T, DIM, N>::~DecompressionVariableMultiData()
+{
+    int is_finalized{0};
+    MPI_Finalized(&is_finalized);
+    if (is_finalized)
+    {
+        /* If MPI is already finalized, we cannot access the needed MPI calls */
+        return;
+    }
 
+    /* Finally, we free the shared memory communicator */
+    if (this->shm_comm_ != MPI_COMM_NULL)
+    {
+        MPI_Comm_free(&(this->shm_comm_));
+    }
+}
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
 t8_forest_t
@@ -955,7 +971,7 @@ DecompressionVariableMultiData<T, DIM, N>::DecodeMeshCompressionSteps()
     }
 
     /* Ghost values are not needed anymore from this part onwards */
-    this->TrimDataToMeshLocalElementOnly();
+    this->TrimDataToMeshLocalElementsOnly();
 }
 
 
@@ -1013,7 +1029,7 @@ DecompressionVariableMultiData<T, DIM, N>::ReconstructErrorMesh()
     uint64_t* error_mesh_start{nullptr};
     [[maybe_unused]] MPI_Aint root_mem_size{0};
     [[maybe_unused]] int root_disp_unit{0};
-    const int rv_bp_root_rank = MPI_Win_shared_query(error_mesh_window, root_rank, &root_mem_size, &root_disp_unit, &(error_mesh_start));
+    const int rv_bp_root_rank = MPI_Win_shared_query(error_mesh_window, MPI_PROC_NULL, &root_mem_size, &root_disp_unit, &(error_mesh_start));
     MPICheckError(rv_bp_root_rank);
 
     /* Reconstruct the error mesh */
@@ -1026,10 +1042,13 @@ DecompressionVariableMultiData<T, DIM, N>::ReconstructErrorMesh()
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
 void
-DecompressionVariableMultiData<T, DIM, N>:TrimDataToMeshLocalElementsOnly()
+DecompressionVariableMultiData<T, DIM, N>::TrimDataToMeshLocalElementsOnly()
 {
     const t8_locidx_t num_local_elems = t8_forest_get_local_num_leaf_elements(this->mesh_.GetMesh());
-    this->data_.resize(num_local_elems);
+    if (static_cast<size_t>(num_local_elems) < this->data_.size())
+    {
+        this->data_.resize(num_local_elems);
+    }
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
@@ -1074,6 +1093,7 @@ DecompressionVariableMultiData<T, DIM, N>::Decompress()
     /* Free the error mesh */
     cmc_assert(this->error_mesh_ != nullptr);
     this->error_mesh_->DestructErrorMeshCollectively();
+    this->error_mesh_ = nullptr;
 
     /* Close the compressed file */
     const int rv_close = MPI_File_close(&this->fhandle_);

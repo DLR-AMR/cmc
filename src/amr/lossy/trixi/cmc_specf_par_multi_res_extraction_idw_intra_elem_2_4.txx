@@ -360,7 +360,7 @@ requires (DIM == 2 && N == 4)
     t8_forest_t init_mesh = this->mesh_.GetMesh();
 
     /* Get the number of current mesh elements */
-    [[maybe_unused]] const t8_locidx_t current_local_elems = t8_forest_get_local_num_leaf_elements(init_mesh);
+    const t8_locidx_t current_local_elems = t8_forest_get_local_num_leaf_elements(init_mesh);
 
     cmc_assert(current_local_elems == static_cast<t8_locidx_t>(elem_avg_data.size()));
 
@@ -368,7 +368,7 @@ requires (DIM == 2 && N == 4)
     int init_value_offset{0};
 
     this->intra_elem_encodings_ = std::vector<IntraElemSpecfEncodingData<T, DIM, N>>();
-    this->intra_elem_encodings_.reserve(num_local_elements);
+    this->intra_elem_encodings_.reserve(current_local_elems);
 
     /* Get the forest's scheme */
     const t8_scheme_c* scheme = t8_forest_get_scheme(init_mesh);
@@ -398,7 +398,7 @@ requires (DIM == 2 && N == 4)
             const float permitted_abs_error = this->error_mesh_->GetPermittedAbsError(scheme, global_tree_id, tree_class, element);
 
             /* Get the element's corresponding data */
-            const T avg_val = partitioned_data[elem_offset];
+            const T avg_val = elem_avg_data[elem_offset];
 
             /* Create the span onto the initial data of this element */
             const std::span<const T> init_values(this->init_data_.data() + init_value_offset, IntraElemSpecfEncodingData<T, DIM, N>::kNumDataPerElem());

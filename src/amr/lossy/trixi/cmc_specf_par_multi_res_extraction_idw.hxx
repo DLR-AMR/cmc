@@ -169,7 +169,7 @@ private:
     uint64_t global_compressed_byte_count_{0};
     std::vector<DataOutput<T>> output_streams_;
 
-    /* A flag whether the decompression has been carried out and the file been closed */
+    /* A flag whether the compression has been carried out */
     bool is_already_compressed_{false};
 };
 

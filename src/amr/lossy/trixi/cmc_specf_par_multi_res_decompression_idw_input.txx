@@ -58,7 +58,7 @@ DecompressionVariableMultiData<T, DIM, N>::InquireCompressionInfo()
     //this->compression_info_.shared_data_init_ptr -= (this->shm_rank_ != kRootRank ? num_preamble_vals : 0);
     [[maybe_unused]] MPI_Aint root_mem_size{0};
     [[maybe_unused]] int root_disp_unit{0};
-    const int rv_bp_root_rank = MPI_Win_shared_query(this->compression_info_.shared_data, kRootRank, &root_mem_size, &root_disp_unit,
+    const int rv_bp_root_rank = MPI_Win_shared_query(this->compression_info_.shared_data, MPI_PROC_NULL, &root_mem_size, &root_disp_unit,
                                                      &(this->compression_info_.shared_data_init_ptr));
     MPICheckError(rv_bp_root_rank);
 
@@ -142,7 +142,7 @@ DecompressionVariableMultiData<T, DIM, N>::OpenSharedLevelDataWindow(const int l
     uint64_t* global_var_start{nullptr};
     [[maybe_unused]] MPI_Aint root_mem_size{0};
     [[maybe_unused]] int root_disp_unit{0};
-    const int rv_bp_root_rank = MPI_Win_shared_query(this->lvl_window_, kRootRank, &root_mem_size, &root_disp_unit,
+    const int rv_bp_root_rank = MPI_Win_shared_query(this->lvl_window_, MPI_PROC_NULL, &root_mem_size, &root_disp_unit,
                                                      &(global_var_start));
     MPICheckError(rv_bp_root_rank);
 

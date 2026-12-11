@@ -104,9 +104,7 @@ CompressionVariableMultiData<T, DIM, N>::CollectIntraElementPredictionPyramid(co
     /* Get the array indices to extract the control values */
     constexpr std::array<int, kNumIntraElemControlValues<DIM>> control_indices = GetControlValueIndices<DIM, N>();
 
-    int32_t data_offset{0};
-
-    for (int elem_idx{0}; elem_idx < num_local_mesh_elems; ++elem_idx)
+    for (int32_t elem_idx{0}, data_offset{0}; elem_idx < num_local_mesh_elems; ++elem_idx)
     {
         /* Add the control values from this element to the prediction data */
         for (int idx{0}; idx < kNumIntraElemControlValues<DIM>; ++idx)
@@ -121,10 +119,6 @@ CompressionVariableMultiData<T, DIM, N>::CollectIntraElementPredictionPyramid(co
     /* Store the data in the prediction pyramid */
     this->data_pyramid_.push_back(std::move(first_lvl_data));
 
-    constexpr int num_control_points = GetNumIntraElemControlValues<DIM>();
-    
-    int32_t data_offset{0};
-
     /* Emplace the single-data-per-element-vector to the data pyramid */
     std::vector<T> avg_elem_data;
     std::vector<T>& second_lvl_data = avg_elem_data;
@@ -134,7 +128,7 @@ CompressionVariableMultiData<T, DIM, N>::CollectIntraElementPredictionPyramid(co
     const std::vector<T>& first_lvl_vals = *(std::prev(this->data_pyramid_.end()));
 
     /* Extract a single value per element */
-    for (int elem_idx{0}; elem_idx < num_local_mesh_elems; ++elem_idx)
+    for (int32_t elem_idx{0}, data_offset{0}; elem_idx < num_local_mesh_elems; ++elem_idx)
     {
         /* Compute the element's mean value */
         const T mean_value = static_cast<T>(

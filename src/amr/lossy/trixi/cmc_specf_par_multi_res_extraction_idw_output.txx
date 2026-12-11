@@ -511,9 +511,6 @@ CompressionVariableMultiData<T, DIM, N>::ComputeGlobalFileSize(const std::vector
     /* Start encoding offset */
     uint64_t current_byte_offset{start_encoding_offset_};
 
-    /* Define an iterator to the local encoded data */
-    auto lvl_iter = levelwise_encoded_data_.begin();
-
     /* Determine process-locally the offsets writing the data to the file */
     for (int mesh_lvl_idx{0}; mesh_lvl_idx < num_global_mesh_encoding_steps; ++mesh_lvl_idx)
     {
@@ -706,6 +703,11 @@ template<ArithmeticType T, int32_t DIM, int32_t N>
 void
 CompressionVariableMultiData<T, DIM, N>::WriteCompressedData(const std::string& file_name)
 {
+    if (not this->is_already_compressed_)
+    {
+        cmc_err_msg("The data needs to be compressed first, before writing it to disk!");
+    }
+    
     /* Exchange the global level-wise partition tables */
     const std::vector<PartitionInfo> global_partition_info = this->GatherPartitionInfo();
 
