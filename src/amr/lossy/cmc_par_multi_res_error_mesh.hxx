@@ -77,6 +77,8 @@ private:
     MPI_Comm shm_comm_{MPI_COMM_NULL};
     int shm_rank_{0}, shm_size_{0};
 
+    bool owns_shm_mpi_comm_{false};
+
     int num_global_trees_{0};
 
     MPI_Win window_uniform_permitted_abs_errors_;
@@ -1420,6 +1422,9 @@ ErrorMesh::CreateErrorMesh(t8_forest_t init_mesh, const std::vector<ErrorDomain>
     const int rv_split_comm = MPI_Comm_split_type(comm, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &shm_comm);
     MPICheckError(rv_split_comm);
 
+    /* We construct the shm mpi communcator and own it */
+    this->owns_shm_mpi_comm_ = true;
+
     /* Get the rank within and the size of the shared communicator */
     const int rv_shm_rank = MPI_Comm_rank(shm_comm, &shm_rank);
     MPICheckError(rv_shm_rank);
@@ -1952,8 +1957,11 @@ ErrorMesh::DestructErrorMeshCollectively()
     this->uniform_tree_levels_ = nullptr;
 
     /* Free the shared memory communicator */
-    const int rv_free_shm_comm = MPI_Comm_free(&(this->shm_comm_));
-    MPICheckError(rv_free_shm_comm);
+    if (this->owns_shm_mpi_comm_)
+    {
+        const int rv_free_shm_comm = MPI_Comm_free(&(this->shm_comm_));
+        MPICheckError(rv_free_shm_comm);
+    }
 }
 
 

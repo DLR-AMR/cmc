@@ -195,7 +195,8 @@ ComputeIntraElementEncoding(const T single_val, const std::span<const T>& contro
             intra_elem_coding.control_quantization_bins[control_elem_idx] = entropy_symbol;
 
             /* De-Quantize the value */
-            const T decompressed_value = single_val + (is_prediction_greater ? -2.0 : +2.0) * permitted_abs_error * bin;
+            //const T decompressed_value = single_val + (is_prediction_greater ? -2.0 : +2.0) * permitted_abs_error * bin;
+            const T decompressed_value = cmc::par::lossy::multi_res::DeQuantizePrediction<T>(single_val, entropy_symbol, permitted_abs_error);
 
             /* We store the de-quantized value */
             control_values_predictions[control_elem_idx] = decompressed_value;

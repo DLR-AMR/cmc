@@ -21,7 +21,6 @@ namespace cmc::par::lossless::multi_res
 
 /* Forward declaration of the general compression variable */
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 class DecompressionVariableMultiData;
 
 /* Typedef for the general case with one data point per variable */
@@ -367,13 +366,20 @@ constexpr int kMaxDecompressionLevelUndefined = -1;
 
 /* Actual class definition of the decompression variable */
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 class DecompressionVariableMultiData
 {
 public:
     DecompressionVariableMultiData() = delete;
     DecompressionVariableMultiData(const std::string& file_name, const MPI_Comm comm, const t8_cmesh_t cmesh, const t8_scheme *scheme);
 
+    /* The decompressor cannot be copied or moved */
+    DecompressionVariableMultiData(const DecompressionVariableMultiData&) = delete;
+    DecompressionVariableMultiData& operator=(const DecompressionVariableMultiData&) = delete;
+    DecompressionVariableMultiData(DecompressionVariableMultiData&&) = delete;
+    DecompressionVariableMultiData& operator=(DecompressionVariableMultiData&&) = delete;
+
+    ~DecompressionVariableMultiData();
+    
 
     //void Decompress(const int max_decompression_level = kMaxDecompressionLevelUndefined);
     void Decompress();
@@ -399,7 +405,7 @@ private:
     std::vector<LevelPartition> levelwise_partition_info_;
 
     /* The handle to the compressed file */
-    MPI_File fhandle_;
+    MPI_File fhandle_{MPI_FILE_NULL};
 
     /* Infos extarcted from the preamble */
     CompressionInfoStruct compression_info_;
@@ -420,7 +426,7 @@ private:
     int shm_rank_{0}, shm_size_{1};
 
     /* Shared memory window */
-    MPI_Win lvl_window_;
+    MPI_Win lvl_window_{MPI_WIN_NULL};
 
     /* A decoder */
     cmc::bits::StreamDecoder<SymbolType> stream_decoder_;
@@ -433,7 +439,6 @@ private:
 };
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 DecompressionVariableMultiData<T, DIM, N>::DecompressionVariableMultiData(const std::string& file_name, const MPI_Comm comm, const t8_cmesh_t cmesh, const t8_scheme *scheme)
 : file_name_(file_name), comm_{comm}
 {
@@ -447,6 +452,12 @@ DecompressionVariableMultiData<T, DIM, N>::DecompressionVariableMultiData(const 
     if (this->comm_ == MPI_COMM_NULL)
     {
         throw std::invalid_argument("The MPI_Communicator is NULL!");
+    }
+
+    /* Check if an MPI Communicator is given */
+    if (DIM < 1 || DIM > 4)
+    {
+        throw std::invalid_argument("The supplied dimensionality is not supported; only DIM=1,2,3,4!");
     }
 
     /* Gather the MPI rank and size of comm */
@@ -478,7 +489,24 @@ DecompressionVariableMultiData<T, DIM, N>::DecompressionVariableMultiData(const 
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
+DecompressionVariableMultiData<T, DIM, N>::~DecompressionVariableMultiData()
+{
+    int is_finalized{0};
+    MPI_Finalized(&is_finalized);
+    if (is_finalized)
+    {
+        /* If MPI is already finalized, we cannot access the needed MPI calls */
+        return;
+    }
+
+    /* Finally, we free the shared memory communicator */
+    if (this->shm_comm_ != MPI_COMM_NULL)
+    {
+        MPI_Comm_free(&(this->shm_comm_));
+    }
+}
+
+template<ArithmeticType T, int32_t DIM, int32_t N>
 void
 DecompressionVariableMultiData<T, DIM, N>::InquireCompressionInfo()
 {
@@ -538,7 +566,6 @@ DecompressionVariableMultiData<T, DIM, N>::InquireCompressionInfo()
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 const uint64_t*
 DecompressionVariableMultiData<T, DIM, N>::OpenSharedLevelDataWindow(const int level)
 {
@@ -590,7 +617,6 @@ DecompressionVariableMultiData<T, DIM, N>::OpenSharedLevelDataWindow(const int l
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 DecompressionVariableMultiData<T, DIM, N>::CloseSharedLevelDataWindow()
 {
@@ -604,7 +630,6 @@ DecompressionVariableMultiData<T, DIM, N>::CloseSharedLevelDataWindow()
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 t8_forest_t
 DecompressionVariableMultiData<T, DIM, N>::RepartitionMesh(t8_forest_t adapted_forest)
 {
@@ -625,7 +650,6 @@ DecompressionVariableMultiData<T, DIM, N>::RepartitionMesh(t8_forest_t adapted_f
 
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 DecompressionVariableMultiData<T, DIM, N>::RepartitionData(t8_forest_t adapted_forest, t8_forest_t partitioned_forest)
 {
@@ -649,243 +673,7 @@ DecompressionVariableMultiData<T, DIM, N>::RepartitionData(t8_forest_t adapted_f
     std::swap(this->data_, partitioned_data);
 }
 
-template<OneByteArithmeticType T>
-inline std::vector<T>
-GetRootLevelValuesFromView(cmc::bits::vector_view lvl_data_start_view, const t8_gloidx_t mesh_offset, const t8_locidx_t num_local_elems, const std::vector<LevelPartition>& level_partition)
-{
-    cmc_assert(level_partition.size() >= 1);
-    constexpr int type_size = sizeof(T);
-
-    /* Find the first relevant parition that is larger than the mesh offset */
-    auto start_partition_iter = level_partition.begin();
-    for (auto partition_iter = level_partition.begin(); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        if (partition_iter->elem_offset > static_cast<SizeType>(mesh_offset))
-        {
-           break;
-        } else
-        {
-            start_partition_iter = partition_iter;
-        }
-    }
-
-    /* Set the level view accordingly to the offset */
-    lvl_data_start_view.MoveToOffsetBitInStream(start_partition_iter->coding_byte_offset * cmc::bits::kCharBit);
-
-    std::vector<T> data;
-    data.reserve(num_local_elems);
-
-    int num_reamining_elements{num_local_elems};
-
-    int last_element_offset = start_partition_iter->elem_offset;
-    for (auto partition_iter = std::next(start_partition_iter); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        /* Compute the next contigupus value sequence and extract it */
-        const int max_elems_to_extract = std::min<int>(static_cast<int>(partition_iter->elem_offset - last_element_offset), num_reamining_elements);
-
-        for (int elem_idx{0}; elem_idx < max_elems_to_extract; ++elem_idx)
-        {
-            const OneByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<OneByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-            data.push_back(std::bit_cast<T>(uvalue));
-        }
-
-        last_element_offset = partition_iter->elem_offset;
-        num_reamining_elements -= max_elems_to_extract;
-
-        if (num_reamining_elements <= 0) {break;}
-
-        /* Move to the next value sequence start */
-        lvl_data_start_view.MoveToNextVectorValueStart();
-    }
-
-    /* If there are still elements missing, they lay contiguoulsy in memory at that point and can be extarcted */
-    for (int elem_idx{0}; elem_idx < num_reamining_elements; ++elem_idx)
-    {
-        const OneByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<OneByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-        data.push_back(std::bit_cast<T>(uvalue));
-    }
-
-    return data;
-}
-
-template<TwoByteArithmeticType T>
-inline std::vector<T>
-GetRootLevelValuesFromView(cmc::bits::vector_view lvl_data_start_view, const t8_gloidx_t mesh_offset, const t8_locidx_t num_local_elems, const std::vector<LevelPartition>& level_partition)
-{
-    cmc_assert(level_partition.size() >= 1);
-    constexpr int type_size = sizeof(T);
-
-    /* Find the first relevant parition that is larger than the mesh offset */
-    auto start_partition_iter = level_partition.begin();
-    for (auto partition_iter = level_partition.begin(); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        if (partition_iter->elem_offset > static_cast<SizeType>(mesh_offset))
-        {
-           break;
-        } else
-        {
-            start_partition_iter = partition_iter;
-        }
-    }
-
-    /* Set the level view accordingly to the offset */
-    lvl_data_start_view.MoveToOffsetBitInStream(start_partition_iter->coding_byte_offset * cmc::bits::kCharBit);
-
-    std::vector<T> data;
-    data.reserve(num_local_elems);
-
-    int num_reamining_elements{num_local_elems};
-
-    int last_element_offset = start_partition_iter->elem_offset;
-    for (auto partition_iter = std::next(start_partition_iter); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        /* Compute the next contigupus value sequence and extract it */
-        const int max_elems_to_extract = std::min<int>(static_cast<int>(partition_iter->elem_offset - last_element_offset), num_reamining_elements);
-
-        for (int elem_idx{0}; elem_idx < max_elems_to_extract; ++elem_idx)
-        {
-            const TwoByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<TwoByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-            data.push_back(std::bit_cast<T>(uvalue));
-        }
-
-        last_element_offset = partition_iter->elem_offset;
-        num_reamining_elements -= max_elems_to_extract;
-
-        if (num_reamining_elements <= 0) {break;}
-
-        /* Move to the next value sequence start */
-        lvl_data_start_view.MoveToNextVectorValueStart();
-    }
-
-    /* If there are still elements missing, they lay contiguoulsy in memory at that point and can be extarcted */
-    for (int elem_idx{0}; elem_idx < num_reamining_elements; ++elem_idx)
-    {
-        const TwoByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<TwoByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-        data.push_back(std::bit_cast<T>(uvalue));
-    }
-
-    return data;
-}
-
-template<FourByteArithmeticType T>
-inline std::vector<T>
-GetRootLevelValuesFromView(cmc::bits::vector_view lvl_data_start_view, const t8_gloidx_t mesh_offset, const t8_locidx_t num_local_elems, const std::vector<LevelPartition>& level_partition)
-{
-    cmc_assert(level_partition.size() >= 1);
-
-    /* Find the first relevant parition that is larger than the mesh offset */
-    auto start_partition_iter = level_partition.begin();
-    for (auto partition_iter = level_partition.begin(); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        if (partition_iter->elem_offset > static_cast<SizeType>(mesh_offset))
-        {
-           break;
-        } else
-        {
-            start_partition_iter = partition_iter;
-        }
-    }
-
-    /* Set the level view accordingly to the offset */
-    lvl_data_start_view.MoveToOffsetBitInStream(start_partition_iter->coding_byte_offset * cmc::bits::kCharBit);
-
-    std::vector<T> data;
-    data.reserve(num_local_elems);
-
-    int num_reamining_elements{num_local_elems};
-
-    int last_element_offset = start_partition_iter->elem_offset;
-    for (auto partition_iter = std::next(start_partition_iter); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        /* Compute the next contigupus value sequence and extract it */
-        const int max_elems_to_extract = std::min<int>(static_cast<int>(partition_iter->elem_offset - last_element_offset), num_reamining_elements);
-
-        for (int elem_idx{0}; elem_idx < max_elems_to_extract; ++elem_idx)
-        {
-            const FourByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<FourByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-            data.push_back(std::bit_cast<T>(uvalue));
-        }
-
-        last_element_offset = partition_iter->elem_offset;
-        num_reamining_elements -= max_elems_to_extract;
-
-        if (num_reamining_elements <= 0) {break;}
-
-        /* Move to the next value sequence start */
-        lvl_data_start_view.MoveToNextVectorValueStart();
-    }
-
-    /* If there are still elements missing, they lay contiguoulsy in memory at that point and can be extarcted */
-    for (int elem_idx{0}; elem_idx < num_reamining_elements; ++elem_idx)
-    {
-        const FourByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<FourByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-        data.push_back(std::bit_cast<T>(uvalue));
-    }
-
-    return data;
-}
-
-template<EightByteArithmeticType T>
-inline std::vector<T>
-GetRootLevelValuesFromView(cmc::bits::vector_view lvl_data_start_view, const t8_gloidx_t mesh_offset, const t8_locidx_t num_local_elems, const std::vector<LevelPartition>& level_partition)
-{
-    cmc_assert(level_partition.size() >= 1);
-    constexpr int type_size = sizeof(T);
-
-    /* Find the first relevant parition that is larger than the mesh offset */
-    auto start_partition_iter = level_partition.begin();
-    for (auto partition_iter = level_partition.begin(); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        if (partition_iter->elem_offset > static_cast<SizeType>(mesh_offset))
-        {
-           break;
-        } else
-        {
-            start_partition_iter = partition_iter;
-        }
-    }
-
-    /* Set the level view accordingly to the offset */
-    lvl_data_start_view.MoveToOffsetBitInStream(start_partition_iter->coding_byte_offset * cmc::bits::kCharBit);
-
-    std::vector<T> data;
-    data.reserve(num_local_elems);
-
-    int num_reamining_elements{num_local_elems};
-
-    int last_element_offset = start_partition_iter->elem_offset;
-    for (auto partition_iter = std::next(start_partition_iter); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        /* Compute the next contigupus value sequence and extract it */
-        const int max_elems_to_extract = std::min<int>(static_cast<int>(partition_iter->elem_offset - last_element_offset), num_reamining_elements);
-
-        for (int elem_idx{0}; elem_idx < max_elems_to_extract; ++elem_idx)
-        {
-            const EightByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<EightByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-            data.push_back(std::bit_cast<T>(uvalue));
-        }
-
-        last_element_offset = partition_iter->elem_offset;
-        num_reamining_elements -= max_elems_to_extract;
-
-        if (num_reamining_elements <= 0) {break;}
-
-        /* Move to the next value sequence start */
-        lvl_data_start_view.MoveToNextVectorValueStart();
-    }
-
-    /* If there are still elements missing, they lay contiguoulsy in memory at that point and can be extarcted */
-    for (int elem_idx{0}; elem_idx < num_reamining_elements; ++elem_idx)
-    {
-        const EightByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<EightByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-        data.push_back(std::bit_cast<T>(uvalue));
-    }
-
-    return data;
-}
-
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 DecompressionVariableMultiData<T, DIM, N>::DecodeRootLevelValues()
 {
@@ -922,192 +710,31 @@ DecompressionVariableMultiData<T, DIM, N>::DecodeRootLevelValues()
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
-DecompressionVariableMultiData<T, DIM, N>::SetStartPositionForStreamDecoder(cmc::bits::StreamDecoder<SymbolType>& stream_decoder, const cmc::bits::vector_view level_encoding, const cmc::bits::vector_view lvl_mesh_encoding, const std::vector<LevelPartition>& level_partition_info, const SizeType mesh_offset, const SizeType num_local_elems)
+DecompressionVariableMultiData<T, DIM, N>::SetStartPositionForStreamDecoder(cmc::bits::StreamDecoder<SymbolType>& stream_decoder,
+                                                                            const cmc::bits::vector_view level_encoding,
+                                                                            const cmc::bits::vector_view lvl_mesh_encoding,
+                                                                            const std::vector<LevelPartition>& level_partition_info,
+                                                                            const SizeType mesh_offset, const SizeType num_local_elems)
 {
-    /* We need to determine an coding offset for each process in the decompression communicator.
-     * We know, the current (equal) partitioning of elements and the partitionining (elements, coding offset) from the compression communicator.
-     * Additionally, we know which elements will be refined wihtin this compression step.
-    */
-    const SizeType next_rank_starting_pos = mesh_offset + num_local_elems;
-
-    /* Iterate until we find the largest partition bound before the partiton start of the next rank */
-    int part_idx{0};
-    for (size_t idx{0}; idx < level_partition_info.size(); ++idx)
-    {
-        if (level_partition_info[idx].elem_offset < next_rank_starting_pos)
-        {
-            part_idx = idx;
-        } else
-        {
-            break;
-        }
-    }
-
-    /* Copy the view to determine the correct parallel offsets */
-    cmc::bits::vector_view lvl_mesh = lvl_mesh_encoding;
-
-    /* Set the mesh encoding correctly to the start of the offset */
-    const SizeType mesh_start_offset = (level_partition_info[part_idx].elem_offset <= mesh_offset ? mesh_offset : level_partition_info[part_idx].elem_offset);
-    lvl_mesh.MoveToOffsetBitInStream(mesh_start_offset);
-
-    SizeType num_entropy_codes_correction{0};
-    bool once_potential_incomplete_tree{true};
-
-    /* The last rank does not need a correction */
-    if (this->shm_rank_ < this->shm_size_ - 1)
-    {
-        /* Get the offset from the Partition Info */
-        const SizeType partition_bound = level_partition_info[part_idx].elem_offset;
-
-        /** Iterate the local elements until we arrive at the elem_offset and count from thereon the number of entropy codes up to the process end **/
-        /* Get the number of local trees */
-        const t8_locidx_t num_local_trees = t8_forest_get_num_local_trees(this->mesh_.GetMesh());
-        
-        /* Iterate over the local trees */
-        int num_elems_skipped{0};
-        for (t8_locidx_t tree_idx{0}; tree_idx < num_local_trees; ++tree_idx)
-        {
-            /* Get the local number of elements in the tree */
-            const t8_locidx_t num_elements_in_tree = t8_forest_get_tree_num_leaf_elements (this->mesh_.GetMesh(), tree_idx);
-
-            /* Check if we need to iterate through this tree or whether we can skip it completely */
-            if (mesh_offset + num_elems_skipped + num_elements_in_tree <= partition_bound)
-            {
-                /* Skip the whole tree */
-                num_elems_skipped += num_elements_in_tree;
-                continue;
-            }
-
-            /* Get the corresponding tree class */
-            const t8_eclass_t tree_class = t8_forest_get_tree_class (this->mesh_.GetMesh(), tree_idx);
-            
-            /* Get the scheme from the mesh */
-            const t8_scheme_c* scheme = t8_forest_get_scheme (this->mesh_.GetMesh());
-
-            t8_locidx_t tree_local_start_idx{0};
-            if (once_potential_incomplete_tree && mesh_offset <= partition_bound)
-            {
-                /* Compute the tree_local start idx for the potential for an potential incomplete tree offset */
-                tree_local_start_idx = partition_bound - mesh_offset - num_elems_skipped;
-                once_potential_incomplete_tree = false;
-            }
-
-            /* Check whether the tree refines regularly */
-            const bool refines_regular = not scheme->refines_irregular(tree_class);
-
-            if (refines_regular)
-            {
-                if (num_elements_in_tree < 1) {continue;}
-
-                /* Get the first element in the tree */
-                const t8_element_t *element = t8_forest_get_leaf_element_in_tree (this->mesh_.GetMesh(), tree_idx, 0);
-                /* Get the number of children elements an element refines to */
-                const int num_children = scheme->element_get_num_children(tree_class, element);
-
-                for (t8_locidx_t elem_idx{tree_local_start_idx}; elem_idx < num_elements_in_tree; ++elem_idx)
-                {
-                    /* Check whether this element will be refined during this iteration */
-                    if (lvl_mesh.GetNextBit())
-                    {
-                        /* Add this amount of entropy codes to the counter */
-                        num_entropy_codes_correction += num_children;
-                    }
-                }
-            } else
-            {
-                /* If the tree refines irregular, we need to check the number of children elements for each element */
-                /* We iterate through all elements and count the number of entropy codes that are stored */
-                for (t8_locidx_t elem_idx{tree_local_start_idx}; elem_idx < num_elements_in_tree; ++elem_idx)
-                {
-                    /* Check whether this element will be refined during this iteration */
-                    if (lvl_mesh.GetNextBit())
-                    {
-                        /* Get the element in the tree */
-                        const t8_element_t *element = t8_forest_get_leaf_element_in_tree (this->mesh_.GetMesh(), tree_idx, elem_idx);
-
-                        /* Get the number of elements this element refines to */
-                        const int elem_num_children = scheme->element_get_num_children(tree_class, element);
-
-                        /* Add this amount of entropy codes to the counter */
-                        num_entropy_codes_correction += elem_num_children;
-                    }
-                }
-            }
-            
-            /* Update the processed elements */
-            num_elems_skipped += num_elements_in_tree;
-        }
-    }
-
-    /* Now, we need to exchange the corrections */
-    std::array<SizeType, 2> exchange_data{mesh_offset, num_entropy_codes_correction};
-
-    /* Allocate an ouput vector locally */
-    std::vector<SizeType> offset_array(2 * (this->comm_size_));
-
-    /* Exchange the data */
-    const int rv_all_gather_offset = MPI_Allgather(exchange_data.data(), 2, MPI_SIZE_TYPE, offset_array.data(), 2, MPI_SIZE_TYPE, this->comm_);
-    MPICheckError(rv_all_gather_offset);
-
-    /* Find first (non-local) partition bound */
-    int first_part_idx{0};
-    for (size_t idx{0}; idx < level_partition_info.size(); ++idx)
-    {
-        if (level_partition_info[idx].elem_offset > mesh_offset)
-        {
-           break;
-        } else
-        {
-            first_part_idx = idx;
-        }
-    }
-    
-    /* Get the relevant partition bound offset */
-    const SizeType first_partition_bound_offset = level_partition_info[first_part_idx].elem_offset;
-
-    int rank_offset{0};
-    /* Now, we need to find the first relevant rank for the entropy count correction */
-    for (int rank_idx{0}; rank_idx <= this->comm_rank_; ++rank_idx)
-    {
-        if (offset_array[2 * rank_idx] > first_partition_bound_offset)
-        {
-            break;
-        } else
-        {
-            rank_offset = rank_idx;
-        }
-    }
-
-    /* Count the number of entropy codes we need to correct the compression partition bound */
-    int num_entropy_codes_to_correct{0};
-    for (int rank_idx{rank_offset}; rank_idx < this->comm_rank_; ++rank_idx)
-    {
-        num_entropy_codes_to_correct += offset_array[2 * rank_idx + 1];
-    }
-
-    /* Set the start to the first relevant partition bound */
-    const SizeType level_entropy_offset = level_partition_info[first_part_idx].coding_byte_offset;
-
-    /* Set the level stream decoder correctly */
-    cmc::bits::vector_view adjusted_level_data = level_encoding;
-
-    adjusted_level_data.MoveToOffsetBitInStream(level_entropy_offset * cmc::bits::kCharBit);
+    /* Compute the adjusted level view and the number of entropy codes that need to be skipped for the decompressor */
+    auto [adjusted_level_data, num_entropy_codes_to_correct] =
+        cmc::par::DetermineEntropyCodesToSkip(level_encoding,
+                                              lvl_mesh_encoding,
+                                              level_partition_info,
+                                              this->mesh_.GetMesh(),
+                                              mesh_offset, num_local_elems,
+                                              this->comm_,
+                                              this->comm_rank_,
+                                              this->comm_size_);
 
     /* Set the adjusted in the stream decoder */
     stream_decoder.StartDecoding(adjusted_level_data);
 
-    /* And now, we need to skip the number of entropy codes to correct in order to move to the process-local start position */
-    SizeType entropy_codes_skipped{0};
-
-    for (int entropy_skip_idx{0}; entropy_skip_idx < num_entropy_codes_to_correct; ++entropy_skip_idx)
+    for (uint64_t entropy_skip_idx{0}; entropy_skip_idx < num_entropy_codes_to_correct; ++entropy_skip_idx)
     {
         /* We are reading the next bit, if it is a refinement we discard the entropy codes and move on;
          * in case the element remains unchanged, we just move on with the next bit */
-
-        /* If there will be a refinement, we are skipping entropy codes */
-        /* Get the next symbol */
         const SymbolType symbol = std::invoke([&stream_decoder](){
             SymbolType next_symbol = stream_decoder.DecodeNextEntropySymbol();
             if (next_symbol == kProcessEndSymbol<T>) [[unlikely]]
@@ -1133,25 +760,24 @@ DecompressionVariableMultiData<T, DIM, N>::SetStartPositionForStreamDecoder(cmc:
             /* Skip those bits */
             stream_decoder.SkipNextBits(residual_length);
         }
-
-        /* Update the discarded entropy codes */
-        ++entropy_codes_skipped;
     }
 }
 
-
-template<FourByteArithmeticType T, int32_t DIM>
-requires Dimension<DIM>
+template<ArithmeticType T, int32_t DIM>
 struct RefinementIterationData
 {
     RefinementIterationData(const std::span<T> current_data, cmc::bits::StreamDecoder<SymbolType>& stream_decoder_, cmc::bits::vector_view process_local_level_mesh_encoding_)
     : data(current_data), stream_decoder{stream_decoder_}, process_local_level_mesh_encoding{process_local_level_mesh_encoding_}
     {
+        static_assert(DIM >= 1 && DIM <= 4);
         fine_level_data.reserve(current_data.size() * 2 * DIM + 1);
     }
 
     void LeaveElementUnchanged(const int local_idx);
-    void PerformRefinement(const int coarse_value_id, const int num_elements);
+    void PerformRefinement(const int coarse_value_id, const int num_elements) requires (sizeof(T) == 1);
+    void PerformRefinement(const int coarse_value_id, const int num_elements) requires (sizeof(T) == 2);
+    void PerformRefinement(const int coarse_value_id, const int num_elements) requires (sizeof(T) == 4);
+    void PerformRefinement(const int coarse_value_id, const int num_elements) requires (sizeof(T) == 8);
     bool WillNextElementBeRefined() {return process_local_level_mesh_encoding.GetNextBit();}
 
     const std::span<T> data;
@@ -1160,10 +786,180 @@ struct RefinementIterationData
     std::vector<T> fine_level_data;
 };
 
-template<FourByteArithmeticType T, int32_t DIM>
-requires Dimension<DIM>
+
+template<ArithmeticType T, int32_t DIM>
 void
 RefinementIterationData<T, DIM>::PerformRefinement(const int local_idx, const int num_elements)
+requires (sizeof(T) == 1)
+{
+    /* Get the utilized predictor */
+    const OneByteResidualType predictor = std::bit_cast<OneByteResidualType>(this->data[local_idx]);
+
+    /* Iterate over all finer elements that will be constructed */
+    for (int elem_idx{0}; elem_idx < num_elements; ++elem_idx)
+    {
+        /* Get the next symbol */
+        const SymbolType symbol = std::invoke([this](){
+            SymbolType next_symbol = stream_decoder.DecodeNextEntropySymbol();
+            if (next_symbol == kProcessEndSymbol<T>) [[unlikely]]
+            {
+                while (next_symbol == kProcessEndSymbol<T>)
+                {
+                    stream_decoder.ApplyProcessEndSymbol64Bit();
+                    next_symbol = stream_decoder.DecodeNextEntropySymbol();
+                }
+            }
+            return next_symbol;
+        });
+
+        /* Get the LZC from the symbol */
+        const int lzc = GetLZCFromEntropySymbol(symbol);
+
+        if (lzc < static_cast<int>(sizeof(T) * cmc::bits::kCharBit) - 1) [[likely]]
+        {
+            /* Compute the length of the significant residual bits */
+            const int residual_length = sizeof(T) * cmc::bits::kCharBit - 1 - lzc;
+
+            /* We obtain the residual and add the implicit one bit  */
+            const OneByteResidualType residual = this->stream_decoder.GetNextBitSequence<OneByteResidualType>(residual_length) | (OneByteResidualType{1} << residual_length);
+
+            /* We create the residual applied value */
+            if (IsApproximationGreater(symbol))
+            {
+                /* Subtract the residual from the prediction */
+                const OneByteResidualType value = cmc::bits::IntegerSubtraction(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            } else
+            {
+                /* Add the residual to the prediction */
+                const OneByteResidualType value = cmc::bits::IntegerAddition(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            }
+        } else
+        {
+            if (lzc == sizeof(T) * cmc::bits::kCharBit) [[likely]]
+            {
+                /* Store the predictor */
+                this->fine_level_data.push_back(std::bit_cast<T>(predictor));
+                continue;
+            }
+
+            /* Compute the residual in case we do not need to extract a bit-sequence */
+            constexpr OneByteResidualType residual{0x01};
+
+            /* We create the residual applied value */
+            if (IsApproximationGreater(symbol))
+            {
+                /* Subtract the residual from the prediction */
+                const OneByteResidualType value = cmc::bits::IntegerSubtraction(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            } else
+            {
+                /* Add the residual to the prediction */
+                const OneByteResidualType value = cmc::bits::IntegerAddition(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            }
+        }
+    }
+}
+
+
+template<ArithmeticType T, int32_t DIM>
+void
+RefinementIterationData<T, DIM>::PerformRefinement(const int local_idx, const int num_elements)
+requires (sizeof(T) == 2)
+{
+    /* Get the utilized predictor */
+    const TwoByteResidualType predictor = std::bit_cast<TwoByteResidualType>(this->data[local_idx]);
+
+    /* Iterate over all finer elements that will be constructed */
+    for (int elem_idx{0}; elem_idx < num_elements; ++elem_idx)
+    {
+        /* Get the next symbol */
+        const SymbolType symbol = std::invoke([this](){
+            SymbolType next_symbol = stream_decoder.DecodeNextEntropySymbol();
+            if (next_symbol == kProcessEndSymbol<T>) [[unlikely]]
+            {
+                while (next_symbol == kProcessEndSymbol<T>)
+                {
+                    stream_decoder.ApplyProcessEndSymbol64Bit();
+                    next_symbol = stream_decoder.DecodeNextEntropySymbol();
+                }
+            }
+            return next_symbol;
+        });
+
+        /* Get the LZC from the symbol */
+        const int lzc = GetLZCFromEntropySymbol(symbol);
+
+        if (lzc < static_cast<int>(sizeof(T) * cmc::bits::kCharBit) - 1) [[likely]]
+        {
+            /* Compute the length of the significant residual bits */
+            const int residual_length = sizeof(T) * cmc::bits::kCharBit - 1 - lzc;
+
+            /* We obtain the residual and add the implicit one bit  */
+            const TwoByteResidualType residual = this->stream_decoder.GetNextBitSequence<TwoByteResidualType>(residual_length) | (TwoByteResidualType{1} << residual_length);
+
+            /* We create the residual applied value */
+            if (IsApproximationGreater(symbol))
+            {
+                /* Subtract the residual from the prediction */
+                const TwoByteResidualType value = cmc::bits::IntegerSubtraction(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            } else
+            {
+                /* Add the residual to the prediction */
+                const TwoByteResidualType value = cmc::bits::IntegerAddition(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            }
+        } else
+        {
+            if (lzc == sizeof(T) * cmc::bits::kCharBit) [[likely]]
+            {
+                /* Store the predictor */
+                this->fine_level_data.push_back(std::bit_cast<T>(predictor));
+                continue;
+            }
+
+            /* Compute the residual in case we do not need to extract a bit-sequence */
+            constexpr TwoByteResidualType residual{0x0001};
+
+            /* We create the residual applied value */
+            if (IsApproximationGreater(symbol))
+            {
+                /* Subtract the residual from the prediction */
+                const TwoByteResidualType value = cmc::bits::IntegerSubtraction(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            } else
+            {
+                /* Add the residual to the prediction */
+                const TwoByteResidualType value = cmc::bits::IntegerAddition(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            }
+        }
+    }
+}
+
+template<ArithmeticType T, int32_t DIM>
+void
+RefinementIterationData<T, DIM>::PerformRefinement(const int local_idx, const int num_elements)
+requires (sizeof(T) == 4)
 {
     /* Get the utilized predictor */
     const FourByteResidualType predictor = std::bit_cast<FourByteResidualType>(this->data[local_idx]);
@@ -1244,8 +1040,91 @@ RefinementIterationData<T, DIM>::PerformRefinement(const int local_idx, const in
     }
 }
 
-template<FourByteArithmeticType T, int32_t DIM>
-requires Dimension<DIM>
+template<ArithmeticType T, int32_t DIM>
+void
+RefinementIterationData<T, DIM>::PerformRefinement(const int local_idx, const int num_elements)
+requires (sizeof(T) == 8)
+{
+    /* Get the utilized predictor */
+    const EightByteResidualType predictor = std::bit_cast<EightByteResidualType>(this->data[local_idx]);
+
+    /* Iterate over all finer elements that will be constructed */
+    for (int elem_idx{0}; elem_idx < num_elements; ++elem_idx)
+    {
+        /* Get the next symbol */
+        const SymbolType symbol = std::invoke([this](){
+            SymbolType next_symbol = stream_decoder.DecodeNextEntropySymbol();
+            if (next_symbol == kProcessEndSymbol<T>) [[unlikely]]
+            {
+                while (next_symbol == kProcessEndSymbol<T>)
+                {
+                    stream_decoder.ApplyProcessEndSymbol64Bit();
+                    next_symbol = stream_decoder.DecodeNextEntropySymbol();
+                }
+            }
+            return next_symbol;
+        });
+
+        /* Get the LZC from the symbol */
+        const int lzc = GetLZCFromEntropySymbol(symbol);
+
+        if (lzc < static_cast<int>(sizeof(T) * cmc::bits::kCharBit) - 1) [[likely]]
+        {
+            /* Compute the length of the significant residual bits */
+            const int residual_length = sizeof(T) * cmc::bits::kCharBit - 1 - lzc;
+
+            /* We obtain the residual and add the implicit one bit  */
+            const EightByteResidualType residual = this->stream_decoder.GetNextBitSequence<EightByteResidualType>(residual_length) | (EightByteResidualType{1} << residual_length);
+
+            /* We create the residual applied value */
+            if (IsApproximationGreater(symbol))
+            {
+                /* Subtract the residual from the prediction */
+                const EightByteResidualType value = cmc::bits::IntegerSubtraction(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            } else
+            {
+                /* Add the residual to the prediction */
+                const EightByteResidualType value = cmc::bits::IntegerAddition(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            }
+        } else
+        {
+            if (lzc == sizeof(T) * cmc::bits::kCharBit) [[likely]]
+            {
+                /* Store the predictor */
+                this->fine_level_data.push_back(std::bit_cast<T>(predictor));
+                continue;
+            }
+
+            /* Compute the residual in case we do not need to extract a bit-sequence */
+            constexpr EightByteResidualType residual{0x0000000000000001};
+
+            /* We create the residual applied value */
+            if (IsApproximationGreater(symbol))
+            {
+                /* Subtract the residual from the prediction */
+                const EightByteResidualType value = cmc::bits::IntegerSubtraction(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            } else
+            {
+                /* Add the residual to the prediction */
+                const EightByteResidualType value = cmc::bits::IntegerAddition(predictor, residual);
+
+                /* Store the residual applied value */
+                this->fine_level_data.push_back(std::bit_cast<T>(value));
+            }
+        }
+    }
+}
+
+template<ArithmeticType T, int32_t DIM>
 inline void
 RefinementIterationData<T, DIM>::LeaveElementUnchanged(const int local_idx)
 {
@@ -1253,7 +1132,6 @@ RefinementIterationData<T, DIM>::LeaveElementUnchanged(const int local_idx)
 }
 
 template<ArithmeticType T, int32_t DIM>
-requires Dimension<DIM>
 inline t8_locidx_t
 LosslessMultiResDecompression (t8_forest_t forest,
                                t8_forest_t forest_from,
@@ -1294,7 +1172,6 @@ LosslessMultiResDecompression (t8_forest_t forest,
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 DecompressionVariableMultiData<T, DIM, N>::DecodeMeshCompressionSteps()
 {
@@ -1364,7 +1241,6 @@ DecompressionVariableMultiData<T, DIM, N>::DecodeMeshCompressionSteps()
 
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 DecompressionVariableMultiData<T, DIM, N>::SetStartPositionForIntraElemStreamDecoder(cmc::bits::StreamDecoder<SymbolType>& stream_decoder, const cmc::bits::vector_view level_encoding, const std::vector<LevelPartition>& level_partition_info, const SizeType mesh_offset, [[maybe_unused]] const SizeType num_local_elems)
 {   
@@ -1405,13 +1281,13 @@ DecompressionVariableMultiData<T, DIM, N>::SetStartPositionForIntraElemStreamDec
     }
 }
 
-template<FourByteArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
+template<ArithmeticType T, int32_t DIM, int32_t N>
 struct RefinementIntraElementData
 {
     RefinementIntraElementData(const std::span<T> current_data, cmc::bits::StreamDecoder<SymbolType>& stream_decoder_)
     : data(current_data), stream_decoder{stream_decoder_}
     {
+        static_assert(DIM >= 1 && DIM <= 4);
         static_assert(N >= 1);
 
         fine_elem_data.reserve(current_data.size() * N);
@@ -1424,21 +1300,18 @@ struct RefinementIntraElementData
     std::vector<T> fine_elem_data;
 };
 
-template<FourByteArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
+template<ArithmeticType T, int32_t DIM, int32_t N>
 inline void
 RefinementIntraElementData<T, DIM, N>::PerformRefinement(const int coarse_value_id)
 {
     /* Perform the element decoding */
-    const std::array<T, N> elem_data = PerformElementDecoding<float, DIM, N>(this->stream_decoder, data[coarse_value_id]);
+    const std::array<T, N> elem_data = PerformElementDecoding<T, DIM, N>(this->stream_decoder, data[coarse_value_id]);
 
     /* Copy the data to the fine value output */
     std::copy_n(elem_data.begin(), N, std::back_inserter(fine_elem_data));
 }
 
-
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 DecompressionVariableMultiData<T, DIM, N>::DecodeIntraElementSteps()
 {
@@ -1491,7 +1364,6 @@ DecompressionVariableMultiData<T, DIM, N>::DecodeIntraElementSteps()
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 DecompressionVariableMultiData<T, DIM, N>::Decompress()
 {
@@ -1537,7 +1409,6 @@ DecompressionVariableMultiData<T, DIM, N>::Decompress()
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 [[nodiscard("The decompressed data will be lost if the return value is discarded!")]]
 std::pair<t8_forest_t, std::vector<T>>
 DecompressionVariableMultiData<T, DIM, N>::GetDecompressedData()

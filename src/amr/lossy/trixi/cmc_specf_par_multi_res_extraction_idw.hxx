@@ -100,9 +100,7 @@ private:
     void GenerateOuputStreams(const std::vector<PartitionInfo>& global_partition_info);
     void AppendVariableHeaderToStream(std::vector<uint64_t>& stream, const SizeType global_byte_count, const SizeType start_root_level_encoding_offset,
                                       const int mesh_compression_levels, const std::vector<SizeType>& global_bytes_per_level);
-    std::vector<std::vector<uint64_t>> AdjustLevelMeshEncodings(const std::vector<PartitionInfo>& partition_info, const int num_global_mesh_encoding_steps,
-                                                               const int num_global_encoding_steps);
-    void CollectMeshEncodingOnTheRootRank(const std::vector<PartitionInfo>& global_partition_info, const SizeType num_global_encoding_steps, const SizeType num_global_mesh_encoding_steps, const std::vector<std::vector<uint64_t>>& offseted_level_mesh_encodings);
+    void CollectMeshEncodingOnTheRootRank(const std::vector<PartitionInfo>& global_partition_table);
     uint64_t ComputeGlobalFileSize(const std::vector<PartitionInfo>& global_partition_info) const;
     std::vector<PartitionInfo> GatherPartitionInfo();
 

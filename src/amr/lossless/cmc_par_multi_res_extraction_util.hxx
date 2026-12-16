@@ -6,6 +6,7 @@
 #include "utilities/cmc_huffman_coder.hxx"
 #include "utilities/cmc_bits_stream_decoder.hxx"
 #include "mpi/cmc_mpi.hxx"
+#include "amr/cmc_amr_compression_utils.hxx"
 
 #include <array>
 #include <limits>
@@ -29,17 +30,6 @@ constexpr int kPackSize<3> = 8;
 template<>
 constexpr int kPackSize<4> = 16;
 
-//TODO: Make t8code dependent
-/* Set the maximum number of children elements per dimension */
-template<int32_t DIM>
-constexpr int kNumMaxChildrenElements;
-template<>
-constexpr int kNumMaxChildrenElements<1> = 2;
-template<>
-constexpr int kNumMaxChildrenElements<2> = 4;
-template<>
-constexpr int kNumMaxChildrenElements<3> = 8;
-
 using VarInfoType = uint32_t;
 using SizeType = uint64_t;
 constexpr SizeType kNumCharsVariableName = 256;
@@ -47,104 +37,6 @@ inline const MPI_Datatype MPI_SIZE_TYPE = MPI_UINT64_T;
 
 constexpr int kRootRank = 0;
 constexpr int kTagMeshEncoding = 1000;
-
-struct PartitionInfo
-{
-    PartitionInfo() = default;
-    PartitionInfo(const uint64_t num_elems_, const uint64_t num_bytes_encoding_)
-    : num_elems{num_elems_}, num_bytes_encoding{num_bytes_encoding_} {}
-    PartitionInfo(const uint64_t num_elems_)
-    : num_elems{num_elems_} {}
-
-    uint64_t num_elems{0};
-    uint64_t num_bytes_encoding{0};
-};
-
-inline void
-CreatePartitionInfoMPIType(MPI_Datatype* partition_info_mpi_type)
-{
-    /* Define the properties of the custom 'LevelOffset' data type */
-    constexpr int num_fields = 2;
-    int array_of_blocklengths[] = {1,1};
-    MPI_Aint array_of_displacements[num_fields];
-    array_of_displacements[0] = offsetof(PartitionInfo, num_elems);
-    array_of_displacements[1] = offsetof(PartitionInfo, num_bytes_encoding);
-    MPI_Datatype array_of_types[] = {MPI_UINT64_T, MPI_UINT64_T};
-
-    const int ret_val_struct = MPI_Type_create_struct(num_fields, array_of_blocklengths, array_of_displacements,
-                                                      array_of_types, partition_info_mpi_type); 
-    MPICheckError(ret_val_struct);
-    const int ret_val_type_commit = MPI_Type_commit(partition_info_mpi_type);
-    MPICheckError(ret_val_type_commit); 
-}
-
-struct LevelPartition
-{
-    LevelPartition() = default;
-    LevelPartition(const SizeType elem_offset_, const SizeType coding_byte_offset)
-    : elem_offset{elem_offset_}, coding_byte_offset{coding_byte_offset} {}
-    
-    SizeType elem_offset{0};
-    SizeType coding_byte_offset{0};
-};
-
-template<typename T>
-concept ArithmeticType = (std::is_arithmetic_v<T> && std::is_fundamental_v<T>);
-
-template<typename T>
-concept OneByteArithmeticType = (std::is_arithmetic_v<T> && std::is_fundamental_v<T> && (sizeof(T) == 1));
-
-template<typename T>
-concept TwoByteArithmeticType = (std::is_arithmetic_v<T> && std::is_fundamental_v<T> && (sizeof(T) == 2));
-
-template<typename T>
-concept FourByteArithmeticType = (std::is_arithmetic_v<T> && std::is_fundamental_v<T> && (sizeof(T) == 4));
-
-template<typename T>
-concept EightByteArithmeticType = (std::is_arithmetic_v<T> && std::is_fundamental_v<T> && (sizeof(T) == 8));
-
-template<typename T>
-concept UnsignedIntegerType = (std::is_unsigned_v<T> && std::is_integral_v<T>);
-
-using OneByteResidualType = uint8_t;
-
-using TwoByteResidualType = uint16_t;
-
-using FourByteResidualType = uint32_t;
-
-using EightByteResidualType = uint64_t;
-
-template<OneByteArithmeticType T>
-constexpr inline
-uint8_t
-TransformToUInteger(const T value)
-{
-    return std::bit_cast<uint8_t>(value);
-}
-
-template<TwoByteArithmeticType T>
-constexpr inline
-uint16_t
-TransformToUInteger(const T value)
-{
-    return std::bit_cast<uint16_t>(value);
-}
-
-template<FourByteArithmeticType T>
-constexpr inline
-uint32_t
-TransformToUInteger(const T value)
-{
-    return std::bit_cast<uint32_t>(value);
-}
-
-template<EightByteArithmeticType T>
-constexpr inline
-uint64_t
-TransformToUInteger(const T value)
-{
-    return std::bit_cast<uint64_t>(value);
-}
 
 using SymbolType = uint8_t;
 
@@ -249,15 +141,42 @@ struct ElemEncodingData<T, DIM>
 };
 
 template<ArithmeticType T, int32_t N>
-constexpr inline T
+constexpr inline auto
 ComputeArithmeticMean(const std::array<T, N>& values)
+ -> std::enable_if_t<std::is_integral_v<T> && std::is_signed_v<T>, T>
 {
-    T sum = static_cast<T>(0);
+    int64_t sum{0};
     for (int idx{0}; idx < N; ++idx)
     {
-        sum += values[idx];
+        sum += static_cast<int64_t>(values[idx]);
     }
-    return sum / static_cast<T>(N);
+    return static_cast<T>(sum / static_cast<int64_t>(N));
+}
+
+template<ArithmeticType T, int32_t N>
+constexpr inline auto
+ComputeArithmeticMean(const std::array<T, N>& values)
+ -> std::enable_if_t<std::is_integral_v<T> && std::is_unsigned_v<T>, T>
+{
+    uint64_t sum{0};
+    for (int idx{0}; idx < N; ++idx)
+    {
+        sum += static_cast<uint64_t>(values[idx]);
+    }
+    return static_cast<T>(sum / static_cast<uint64_t>(N));
+}
+
+template<ArithmeticType T, int32_t N>
+constexpr inline auto
+ComputeArithmeticMean(const std::array<T, N>& values)
+ -> std::enable_if_t<std::is_floating_point_v<T>, T>
+{
+    double sum{0.0};
+    for (int idx{0}; idx < N; ++idx)
+    {
+        sum += static_cast<double>(values[idx]);
+    }
+    return static_cast<T>(sum / static_cast<double>(N));
 }
 
 template<ArithmeticType T, int32_t N>
@@ -2175,33 +2094,6 @@ PerformElementDecoding(cmc::bits::StreamDecoder<SymbolType>& stream_decoder, con
 
     return decompressed_elem_data;
 }
-
-/***** Specialized implementations for certain setups *****/
-#if 0
-/*** Start: Dimension: 2; Num Points per Element: 4 ***/
-template<ArithmeticType T, int32_t DIM, int32_t N>
-requires (DIM == 2 && N == 4)
-IntraElementCoding<T, 2, 4>
-ComputeElementEncoding(const std::span<T> init_data)
-{
-	/* Implementation of 2D elements with four data points per element */
-	static_assert(false, "This implementation is not yet available");
-    //...
-}
-
-template<ArithmeticType T, int32_t DIM, int32_t N>
-requires (DIM == 2 && N == 4)
-inline void
-PerformElementEncoding(cmc::bits::vector& encoding, const cmc::entropy_coding::huffman::HuffmanCoder<SymbolType>& huffman_coder,
-                       const IntraElementCoding<T, D, N>& elem_coding)
-{
-    /* Implementation of 2D elements with four data points per element */
-	static_assert(false, "This implementation is not yet available");
-    //...
-}
-/*** End: Dimension: 2; Num Points per Element: 4 ***/
-#endif
-/**********************************************************/
 
 }
 

@@ -1338,55 +1338,6 @@ CompressionVariableMultiData<T, DIM, N>::AppendVariableHeaderToStream(std::vecto
     stream.push_back(cmc::bits::ConvertToBigEndian<SizeType>(static_cast<SizeType>(this->error_mesh_encoding_size_bytes_)));
 }
 
-inline void
-AppendPartitionTableToStream(std::vector<uint64_t>& root_rank_start_stream_no_frac, const std::vector<PartitionInfo>& global_partition_info, const int num_global_encoding_steps, const int comm_size)
-{
-    cmc_assert(num_global_encoding_steps * comm_size == static_cast<int>(global_partition_info.size()));
-
-    /* We iterate over all levels and store the computed offset originating from the partitioning */
-    for (int lvl_idx{0}; lvl_idx < num_global_encoding_steps; ++lvl_idx)
-    {
-        SizeType intra_level_elem_count_offset{0};
-        SizeType intra_level_coding_byte_offset{0};
-
-        /* We iterate through all ranks */
-        for (int rank_id{0}; rank_id < comm_size; ++rank_id)
-        {
-            /* We store the current offset for this rank */
-            root_rank_start_stream_no_frac.push_back(cmc::bits::ConvertToBigEndian<SizeType>(intra_level_elem_count_offset));
-            root_rank_start_stream_no_frac.push_back(cmc::bits::ConvertToBigEndian<SizeType>(intra_level_coding_byte_offset));
-
-            /* Compute the access index */
-            const int access_idx = rank_id * num_global_encoding_steps + lvl_idx;
-
-            /* And add the lengths from this rank to the offsets */
-            intra_level_elem_count_offset += global_partition_info[access_idx].num_elems;
-            intra_level_coding_byte_offset += global_partition_info[access_idx].num_bytes_encoding;
-        }
-    }
-}
-
-inline std::vector<SizeType>
-ComputeGlobalBytesPerLevel(const std::vector<PartitionInfo>& global_partition_info, const int num_global_encoding_steps, const int comm_size)
-{
-    std::vector<SizeType> bytes_per_lvl;
-    bytes_per_lvl.reserve(global_partition_info.size());
-
-    for (int lvl_idx{0}; lvl_idx < num_global_encoding_steps; ++lvl_idx)
-    {
-        SizeType num_bytes{0};
-        for (int rank_id{0}; rank_id < comm_size; ++rank_id)
-        {
-            const int access_idx = rank_id * num_global_encoding_steps + lvl_idx;
-            num_bytes += global_partition_info[access_idx].num_bytes_encoding;
-        }
-
-        bytes_per_lvl.push_back(num_bytes);
-    }
-
-    return bytes_per_lvl;
-}
-
 template<ArithmeticType T, int32_t DIM, int32_t N>
 requires Dimension<DIM>
 std::vector<std::vector<uint64_t>>

@@ -74,6 +74,14 @@ public:
     Decompressor() = delete;
     Decompressor(const std::string& file_name, const MPI_Comm comm, const t8_cmesh_t cmesh, const t8_scheme *scheme);
 
+    /* The decompressor cannot be copied or moved */
+    Decompressor(const Decompressor&) = delete;
+    Decompressor& operator=(const Decompressor&) = delete;
+    Decompressor(Decompressor&&) = delete;
+    Decompressor& operator=(Decompressor&&) = delete;
+
+    ~Decompressor();
+    
     [[nodiscard]] t8_forest_t ReconstructMesh(const int max_decompression_refinement_level = kMaxDecompressionLevelUndefined);
 
 private:
@@ -84,7 +92,7 @@ private:
     const std::string file_name_;
 
     /* The handle to the compressed file */
-    MPI_File fhandle_;
+    MPI_File fhandle_{MPI_FILE_NULL};
 
     /* Infos extarcted from the preamble */
     CompressionInfoStruct compression_info_;
@@ -99,7 +107,7 @@ private:
     int shm_rank_{0}, shm_size_{1};
 
     /* Shared memory window */
-    MPI_Win lvl_window_;
+    MPI_Win lvl_window_{MPI_WIN_NULL};
 
     /* A flag whether the decompression has been carried out and the file been closed */
     bool is_already_decompressed_{false};
@@ -162,6 +170,23 @@ Decompressor::Decompressor(const std::string& file_name, const MPI_Comm comm, co
 
     /* Create a forest mesh from the given parameters */
     mesh_.SetMesh(t8_forest_new_uniform (cmesh, scheme, 0, 0, this->comm_));
+}
+
+Decompressor::~Decompressor()
+{
+    int is_finalized{0};
+    MPI_Finalized(&is_finalized);
+    if (is_finalized)
+    {
+        /* If MPI is already finalized, we cannot access the needed MPI calls */
+        return;
+    }
+
+    /* Finally, we free the shared memory communicator */
+    if (this->shm_comm_ != MPI_COMM_NULL)
+    {
+        MPI_Comm_free(&(this->shm_comm_));
+    }
 }
 
 void
@@ -255,8 +280,11 @@ Decompressor::InquireCompressionInfo()
                                                     num_global_elems_per_level, global_mesh_encoding_bytes);
 
     /* We allocate the the shared window from the root rank of the shared memory communicator */
-    const MPI_Aint stream_length_in_bytes = (this->shm_rank_ != kRootRank ? 0 : global_mesh_encoding_bytes);
+    MPI_Aint stream_length_in_bytes = (this->shm_rank_ != kRootRank ? 0 : global_mesh_encoding_bytes);
     const MPI_Aint stream_length = stream_length_in_bytes / sizeof(uint64_t);
+
+    /* Although permitted theoretically, an MPI shared allocated window of global size 0 might be errornous */
+    if (this->shm_rank_ == kRootRank && global_mesh_encoding_bytes == 0) {stream_length_in_bytes = 1;}
 
     /* Allocate a shared window for the compression preamble */
     /* Since the data is relatively small, we allocate it from the root rank only and read it from this process only */

@@ -177,18 +177,18 @@ main(void)
 
     /* Transform some values and check their expecetd bit pattern */
     static_assert(sizeof(char) == sizeof(uint8_t));
-    const uint8_t val_u8_trans = cmc::par::lossless::multi_res::TransformToUInteger<char>(static_cast<char>('a'));
+    const uint8_t val_u8_trans = cmc::par::TransformToUInteger<char>(static_cast<char>('a'));
     cmc::ExpectTrue(val_u8_trans == static_cast<uint8_t>(97));
 
-    const uint16_t val_u16_trans = cmc::par::lossless::multi_res::TransformToUInteger<int16_t>(static_cast<int16_t>(12003));
+    const uint16_t val_u16_trans = cmc::par::TransformToUInteger<int16_t>(static_cast<int16_t>(12003));
     cmc::ExpectTrue(val_u16_trans == static_cast<uint16_t>(12003));
 
     static_assert(sizeof(float) == sizeof(uint32_t));
-    const uint32_t val_u32_trans = cmc::par::lossless::multi_res::TransformToUInteger<float>(static_cast<float>(32.0));
+    const uint32_t val_u32_trans = cmc::par::TransformToUInteger<float>(static_cast<float>(32.0));
     cmc::ExpectTrue(val_u32_trans == static_cast<uint32_t>(1107296256));
 
     static_assert(sizeof(double) == sizeof(uint64_t));
-    const uint64_t val_u64_trans = cmc::par::lossless::multi_res::TransformToUInteger<double>(static_cast<double>(67.25));
+    const uint64_t val_u64_trans = cmc::par::TransformToUInteger<double>(static_cast<double>(67.25));
     cmc::ExpectTrue(val_u64_trans == static_cast<uint64_t>(4634432714982817792));
 
     /* Create some entropy symbols and check their expeceted value */

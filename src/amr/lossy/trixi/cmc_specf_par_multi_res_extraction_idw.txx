@@ -1,3 +1,9 @@
+namespace cmc::par::lossy::multi_res::idw::trixi
+{
+constexpr int32_t kDimTwo = 2;
+constexpr int32_t kDimThree = 3;
+}
+
 /* Include the member functions for the intra-element compression */
 #include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem_2_4.txx"
 #include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem_2_6.txx"
@@ -8,9 +14,6 @@
 
 namespace cmc::par::lossy::multi_res::idw::trixi
 {
-
-constexpr int32_t kDimTwo = 2;
-constexpr int32_t kDimThree = 3;
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
 CompressionVariableMultiData<T, DIM, N>::CompressionVariableMultiData(std::string name, t8_forest_t forest, const std::span<T> data, const std::vector<ErrorDomain>& error_domains, const std::vector<cmc::util::idw::Coordinate<DIM>>& reference_coordinates)
@@ -80,7 +83,6 @@ CompressionVariableMultiData<T, DIM, N>::IsCoarsePredictorExtractionProgressing(
 {
     return (mesh_.GetNumberGlobalElements() > mesh_.GetNumberGlobalTrees());
 }
-
 
 template<ArithmeticType T, int32_t DIM>
 struct CoarsePredictorIterationData
@@ -195,7 +197,6 @@ CompressionVariableMultiData<T, DIM, N>::Repartition(t8_forest_t adapted_mesh, s
 
     return std::make_pair(partitioned_forest, partitioned_data);
 }
-
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
 inline std::pair<t8_forest_t, std::vector<T>>
@@ -392,11 +393,23 @@ CompressionIterationData<T, DIM>::PerformRefinementPrediction(const std::span<T>
             /* Create the entropy symbol from the information above */
             const SymbolType entropy_symbol = CreateEntropySymbolFromQuantizationBin(bin, is_prediction_greater); 
 
+            /* De-Quantize the value */
+            const T decompressed_value = cmc::par::lossy::multi_res::DeQuantizePrediction<T>(fam_predictions[elem_idx], entropy_symbol, permitted_abs_error[elem_idx]);
+
+            /* Check if the decompression complies to the error bound */
+            if (not cmc::par::IsWithinErrorBound<T>(decompressed_value, initial_values[elem_idx], permitted_abs_error[elem_idx])) [[unlikely]]
+            {
+                /* We flag the value as unpredictable */
+                this->elem_encodings.back().quantization_bins[elem_idx] = kFlagUnpredictable;
+                
+                /* And we store the actual value */
+                this->elem_encodings.back().unpredictable_values[elem_idx] = initial_values[elem_idx];
+                this->next_level_data_.push_back(initial_values[elem_idx]);
+                continue;
+            }
+
             /* In this case, we do not need to store anything apart the quantization bin */
             this->elem_encodings.back().quantization_bins[elem_idx] = entropy_symbol;
-
-            /* De-Quantize the value */
-            const T decompressed_value = fam_predictions[elem_idx] + (is_prediction_greater ? -2.0 : +2.0) * permitted_abs_error[elem_idx] * bin;
 
             /* We store the de-quantized value */
             this->next_level_data_.push_back(decompressed_value);
@@ -501,7 +514,6 @@ LossyMultiResCompression (t8_forest_t forest,
                 /* Add a new control value via this face */
                 control_points.emplace_back();
                 control_points.back().data = adapt_data->GetData(neighbor_element_indices[neigh_idx]);
-                //control_points.back().coordinates = cmc::par::lossy::idw::util::FillElementIDWCoordinates<DIM>(forest_from, neigh_tree_idx, neighbor_leaves[neigh_idx]);
                 control_points.back().coordinates = cmc::par::lossy::idw::util::FillElementNeighborIDWCoordinates<DIM>(forest_from, ts, neighbor_tree_class, neigh_tree_idx, neighbor_leaves[neigh_idx]);
             }
 
@@ -1030,7 +1042,7 @@ CompressionVariableMultiData<T, DIM, N>::DetermineMaxInitElementLevel()
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
 inline std::vector<T>
-CompressionVariableMultiData<T, DIM, N>::CollectIntraElementPredictionPyramid(const int num_local_mesh_elems)
+CompressionVariableMultiData<T, DIM, N>::CollectIntraElementPredictionPyramid([[maybe_unused]] const int num_local_mesh_elems)
 requires (N == 1)
 {
     /* The function to call in case there is no intra element compression */

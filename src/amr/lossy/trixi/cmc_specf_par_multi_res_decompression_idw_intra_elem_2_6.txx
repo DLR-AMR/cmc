@@ -62,7 +62,7 @@ struct RefinementIntraElementData<T, 2, 6>
 
     const std::span<T> avg_data;
     cmc::bits::StreamDecoder<SymbolType>& stream_decoder;
-    std::vector<T> decompressed_data;;
+    std::vector<T> decompressed_data;
 };
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
@@ -118,7 +118,6 @@ requires (DIM == 2 && N == 6)
     /* Predict the third stage */
     {
         constexpr int kNumStage3Predictions = RefinementIntraElementData<T, DIM, N>::kNumStage3PredictionPoints();
-        constexpr std::array<int32_t, RefinementIntraElementData<T, DIM, N>::kNumStage3PredictionPoints()> stage3_prediction_idx = RefinementIntraElementData<T, DIM, N>::GetStage3PredictionValuesMask();
         for (int pred_idx{0}; pred_idx < kNumStage3Predictions; ++pred_idx)
         {
             /* Get the entropy symbol */
@@ -149,19 +148,6 @@ requires (DIM == 2 && N == 6)
             }
         }
     }
-}
-
-template<ArithmeticType T, int32_t DIM, int32_t N>
-inline T
-DeQuantizePrediction(const T prediction, const SymbolType entropy_symbol, const float permitted_abs_error)
-requires (DIM == 2 && N == 6)
-{
-    cmc_assert(entropy_symbol != cmc::par::lossy::multi_res::kFlagUnpredictable);
-
-    /* Get the quantization bin */
-    const auto [was_prediction_greater, quant_bin] = GetQuantizationBinFromEntropySymbol(entropy_symbol);
-
-    return prediction + (was_prediction_greater ? -2.0 : +2.0) * permitted_abs_error * quant_bin;
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
@@ -209,7 +195,7 @@ requires (DIM == 2 && N == 6)
             } else
             {
                 /* Apply the de-quantization */
-                const T decompressed_val = DeQuantizePrediction<T, DIM, N>(avg_elem_data, symbol, permitted_abs_error);
+                const T decompressed_val = cmc::par::lossy::multi_res::DeQuantizePrediction<T>(avg_elem_data, symbol, permitted_abs_error);
 
                 /* Store the de-quantized/decompressed value */
                 decompressed_values[stage1_prediction_idx[pred_idx]] = decompressed_val;
@@ -246,7 +232,7 @@ requires (DIM == 2 && N == 6)
                 const T prediction = cmc::par::lossy::idw::util::ComputePrediction<T>(prediction_control_values, reference_coordinates[stage2_prediction_idx[pred_idx]]);
 
                 /* Apply the de-quantization */
-                const T decompressed_val = DeQuantizePrediction<T, DIM, N>(prediction, symbol, permitted_abs_error);
+                const T decompressed_val = cmc::par::lossy::multi_res::DeQuantizePrediction<T>(prediction, symbol, permitted_abs_error);
 
                 /* Store the de-quantized/decompressed value */
                 decompressed_values[stage2_prediction_idx[pred_idx]] = decompressed_val;
@@ -284,7 +270,7 @@ requires (DIM == 2 && N == 6)
                 const T prediction = cmc::par::lossy::idw::util::ComputePrediction<T>(prediction_control_values, reference_coordinates[stage3_prediction_idx[pred_idx]]);
 
                 /* Apply the de-quantization */
-                const T decompressed_val = DeQuantizePrediction<T, DIM, N>(prediction, symbol, permitted_abs_error);
+                const T decompressed_val = cmc::par::lossy::multi_res::DeQuantizePrediction<T>(prediction, symbol, permitted_abs_error);
 
                 /* Store the de-quantized/decompressed value */
                 decompressed_values[stage3_prediction_idx[pred_idx]] = decompressed_val;
@@ -321,7 +307,7 @@ requires (DIM == 2 && N == 6)
                 const T prediction = cmc::par::lossy::idw::util::ComputePrediction<T>(prediction_control_values, reference_coordinates[init_prediction_idx[pred_idx]]);
 
                 /* Apply the de-quantization */
-                const T decompressed_val = DeQuantizePrediction<T, DIM, N>(prediction, symbol, permitted_abs_error);
+                const T decompressed_val = cmc::par::lossy::multi_res::DeQuantizePrediction<T>(prediction, symbol, permitted_abs_error);
 
                 /* Store the de-quantized/decompressed value */
                 decompressed_values[init_prediction_idx[pred_idx]] = decompressed_val;

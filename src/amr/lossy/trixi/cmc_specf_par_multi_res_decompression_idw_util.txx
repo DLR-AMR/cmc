@@ -121,19 +121,6 @@ struct CompressionInfoStruct
     MPI_Win shared_data;
 };
 
-inline void 
-CheckMPIReadCorrectness(const MPI_Status* status, const MPI_Datatype datatype, const int expected_num_elems)
-{
-    int elem_count_{0};
-    const int rv_check_read = MPI_Get_count(status, datatype, &elem_count_);
-    MPICheckError(rv_check_read);
-    if (elem_count_ != expected_num_elems)
-    {
-        cmc_global_msg("The expeceted number of bytes could not be read from the file.");
-        MPICheckError(MPI_ERR_COUNT);
-    }
-}
-
 inline CompressionInfoStruct
 ConstructCompressionInfoStruct(const std::vector<uint64_t>& encoded_preamble)
 {

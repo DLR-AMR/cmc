@@ -157,7 +157,7 @@ requires ((DIM == 2) && (N == 4))
 
     /* In case more than a single value is given on each element, the local data need to match all local DOFs */
     [[maybe_unused]] const size_t num_local_data = num_local_mesh_elems * cmc::par::lossy::multi_res::idw::trixi::IntraElemSpecfEncodingData<T, kDimTwo, kPPDFour>::kNumDataPerElem();
-    cmc_assert(static_cast<int64_t>(this->init_data_.size()) == num_local_data);
+    cmc_assert(this->init_data_.size() == num_local_data);
 
     /* Store the offsets of the mesh (this is needed in order to perform the prediction later on correctly) */
     const SizeType mesh_offset = static_cast<SizeType>(t8_forest_get_first_local_leaf_element_id(this->mesh_.GetMesh()));
@@ -195,41 +195,6 @@ requires ((DIM == 2) && (N == 4))
     return avg_elem_data;
 }
 
-template<ArithmeticType T>
-inline std::pair<T, SymbolType>
-ProcessPrediction_2_4(const T prediction, const T init_value, const float permitted_abs_error)
-{
-    /* Compute the abslute residual */
-    const T residual = GetAbsResidual<T>(prediction, init_value);
-
-    /* Determine whether the prediction is in line with the permitted error */
-    if (residual <= permitted_abs_error) [[unlikely]]
-    {
-        /* Return the prediction with lies within the error-bound */
-        return std::make_pair(prediction, kPredictionWithinBound);
-    } else if (residual <= kResidualMaxDeviationFactor * permitted_abs_error) [[likely]]
-    {
-        /* If the residual is within the permitted error interval such that the error can be met by quantization */
-        const SymbolType bin = static_cast<SymbolType>(std::floor(residual / (2.0 * permitted_abs_error) + 0.5));
-
-        /* Check in which direction the quantization goes */
-        const bool is_prediction_greater = (prediction >= init_value);
-
-        /* Create the entropy symbol from the information above */
-        const SymbolType entropy_symbol = CreateEntropySymbolFromQuantizationBin(bin, is_prediction_greater); 
-
-        /* De-Quantize the value */
-        const T decompressed_value = prediction + (is_prediction_greater ? -2.0 : +2.0) * permitted_abs_error * bin;
-
-        /* Return the de-quantized value */
-        return std::make_pair(decompressed_value, entropy_symbol);
-    } else
-    {
-        /* We flag the value as unpredictable */
-        return std::make_pair(init_value, kFlagUnpredictable);
-    }
-}
-
 template<ArithmeticType T, int32_t DIM, int32_t N>
 IntraElemSpecfEncodingData<T, DIM, N>
 ComputeIntraElementEncoding(const T single_val, const std::span<const T>& init_data, const float permitted_abs_error, const std::vector<cmc::util::idw::Coordinate<DIM>>& reference_coordinates)
@@ -253,7 +218,7 @@ requires (DIM == 2 && N == 4)
         for (int pred_idx{0}; pred_idx < kNumStage1Predictions; ++pred_idx)
         {
             /* Compute the quantization bin and the de-quantized value which will utilized in the reconstruction */
-            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_4<T>(single_val, decompressed_values[stage1_prediction_idx[pred_idx]], permitted_abs_error);
+            const auto [decompressed_value, entropy_symbol] = cmc::par::lossy::multi_res::ProcessPrediction<T>(single_val, decompressed_values[stage1_prediction_idx[pred_idx]], permitted_abs_error);
 
             /* Store the decompressed value */
             decompressed_values[stage1_prediction_idx[pred_idx]] = decompressed_value;
@@ -279,7 +244,7 @@ requires (DIM == 2 && N == 4)
             const T prediction = cmc::par::lossy::idw::util::ComputePrediction<T>(prediction_control_values, reference_coordinates[stage2_prediction_idx[pred_idx]]);
 
             /* Compute the quantization bin and the de-quantized value which will utilized in the reconstruction */
-            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_4<T>(prediction, decompressed_values[stage2_prediction_idx[pred_idx]], permitted_abs_error);
+            const auto [decompressed_value, entropy_symbol] = cmc::par::lossy::multi_res::ProcessPrediction<T>(prediction, decompressed_values[stage2_prediction_idx[pred_idx]], permitted_abs_error);
 
             /* Store the decompressed value */
             decompressed_values[stage2_prediction_idx[pred_idx]] = decompressed_value;
@@ -306,7 +271,7 @@ requires (DIM == 2 && N == 4)
             const T prediction = cmc::par::lossy::idw::util::ComputePrediction<T>(prediction_control_values, reference_coordinates[stage3_prediction_idx[pred_idx]]);
 
             /* Compute the quantization bin and the de-quantized value which will utilized in the reconstruction */
-            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_4<T>(prediction, decompressed_values[stage3_prediction_idx[pred_idx]], permitted_abs_error);
+            const auto [decompressed_value, entropy_symbol] = cmc::par::lossy::multi_res::ProcessPrediction<T>(prediction, decompressed_values[stage3_prediction_idx[pred_idx]], permitted_abs_error);
 
             /* Store the decompressed value */
             decompressed_values[stage3_prediction_idx[pred_idx]] = decompressed_value;
@@ -332,7 +297,7 @@ requires (DIM == 2 && N == 4)
             const T prediction = cmc::par::lossy::idw::util::ComputePrediction<T>(prediction_control_values, reference_coordinates[init_prediction_idx[pred_idx]]);
 
             /* Compute the quantization bin and the de-quantized value which will utilized in the reconstruction */
-            const auto [decompressed_value, entropy_symbol] = ProcessPrediction_2_4<T>(prediction, decompressed_values[init_prediction_idx[pred_idx]], permitted_abs_error);
+            const auto [decompressed_value, entropy_symbol] = cmc::par::lossy::multi_res::ProcessPrediction<T>(prediction, decompressed_values[init_prediction_idx[pred_idx]], permitted_abs_error);
 
             /* Store the decompressed value */
             decompressed_values[init_prediction_idx[pred_idx]] = decompressed_value;
@@ -351,8 +316,6 @@ void
 CompressionVariableMultiData<T, DIM, N>::PerformIntraElementCompression(std::vector<T>& elem_avg_data, [[maybe_unused]] Iter intra_elem_data_lvl, [[maybe_unused]] const SizeType partition_bound)
 requires (DIM == 2 && N == 4)
 {
-    using TVector = std::iter_value_t<Iter>;
-
     /* We access the data directly via the initial data span and do not use any intra_elem_lvl_iterator,
      * since the data_pyramid_ has not been extended in this specification */
 

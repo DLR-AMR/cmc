@@ -98,248 +98,6 @@ DecompressionVariableMultiData<T, DIM, N>::RepartitionInitMesh(t8_forest_t adapt
     return partitioned_forest;
 }
 
-template<OneByteArithmeticType T>
-inline std::vector<T>
-GetRootLevelValuesFromView(cmc::bits::vector_view lvl_data_start_view, const t8_gloidx_t mesh_offset, const t8_locidx_t num_local_elems, const std::vector<LevelPartition>& level_partition)
-{
-    cmc_assert(level_partition.size() >= 1);
-
-    /* Find the first relevant parition that is larger than the mesh offset */
-    auto start_partition_iter = level_partition.begin();
-    for (auto partition_iter = level_partition.begin(); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        if (partition_iter->elem_offset > static_cast<SizeType>(mesh_offset))
-        {
-           break;
-        } else
-        {
-            start_partition_iter = partition_iter;
-        }
-    }
-
-    /* Set the level view accordingly to the mesh offset and the previous partition */
-    const SizeType num_vals_to_skip = static_cast<SizeType>(mesh_offset) - start_partition_iter->elem_offset;
-    lvl_data_start_view.MoveToOffsetBitInStream(start_partition_iter->coding_byte_offset * cmc::bits::kCharBit
-                                                + num_vals_to_skip * sizeof(T) * cmc::bits::kCharBit);
-    
-    std::vector<T> data;
-    data.reserve(num_local_elems);
-
-    int num_reamining_elements{num_local_elems};
-
-    SizeType last_element_offset = static_cast<SizeType>(mesh_offset);
-    for (auto partition_iter = std::next(start_partition_iter); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        /* Compute the next contigupus value sequence and extract it */
-        const int max_elems_to_extract = std::min<int>(static_cast<int>(partition_iter->elem_offset - last_element_offset), num_reamining_elements);
-
-        for (int elem_idx{0}; elem_idx < max_elems_to_extract; ++elem_idx)
-        {
-            const OneByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<OneByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-            data.push_back(std::bit_cast<T>(uvalue));
-        }
-
-        last_element_offset = partition_iter->elem_offset;
-        num_reamining_elements -= max_elems_to_extract;
-
-        if (num_reamining_elements <= 0) {break;}
-
-        /* Move to the next value sequence start */
-        lvl_data_start_view.MoveToNextVectorValueStart();
-    }
-
-    /* If there are still elements missing, they lay contiguoulsy in memory at that point and can be extracted */
-    for (int elem_idx{0}; elem_idx < num_reamining_elements; ++elem_idx)
-    {
-        const OneByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<OneByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-        data.push_back(std::bit_cast<T>(uvalue));
-    }
-
-    return data;
-}
-
-template<TwoByteArithmeticType T>
-inline std::vector<T>
-GetRootLevelValuesFromView(cmc::bits::vector_view lvl_data_start_view, const t8_gloidx_t mesh_offset, const t8_locidx_t num_local_elems, const std::vector<LevelPartition>& level_partition)
-{
-    cmc_assert(level_partition.size() >= 1);
-
-    /* Find the first relevant parition that is larger than the mesh offset */
-    auto start_partition_iter = level_partition.begin();
-    for (auto partition_iter = level_partition.begin(); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        if (partition_iter->elem_offset > static_cast<SizeType>(mesh_offset))
-        {
-           break;
-        } else
-        {
-            start_partition_iter = partition_iter;
-        }
-    }
-
-    /* Set the level view accordingly to the mesh offset and the previous partition */
-    const SizeType num_vals_to_skip = static_cast<SizeType>(mesh_offset) - start_partition_iter->elem_offset;
-    lvl_data_start_view.MoveToOffsetBitInStream(start_partition_iter->coding_byte_offset * cmc::bits::kCharBit
-                                                + num_vals_to_skip * sizeof(T) * cmc::bits::kCharBit);
-    std::vector<T> data;
-    data.reserve(num_local_elems);
-
-    int num_reamining_elements{num_local_elems};
-
-    SizeType last_element_offset = static_cast<SizeType>(mesh_offset);
-
-    for (auto partition_iter = std::next(start_partition_iter); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        /* Compute the next contigupus value sequence and extract it */
-        const int max_elems_to_extract = std::min<int>(static_cast<int>(partition_iter->elem_offset - last_element_offset), num_reamining_elements);
-
-        for (int elem_idx{0}; elem_idx < max_elems_to_extract; ++elem_idx)
-        {
-            const TwoByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<TwoByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-            data.push_back(std::bit_cast<T>(uvalue));
-        }
-
-        last_element_offset = partition_iter->elem_offset;
-        num_reamining_elements -= max_elems_to_extract;
-
-        if (num_reamining_elements <= 0) {break;}
-
-        /* Move to the next value sequence start */
-        lvl_data_start_view.MoveToNextVectorValueStart();
-    }
-
-    /* If there are still elements missing, they lay contiguoulsy in memory at that point and can be extarcted */
-    for (int elem_idx{0}; elem_idx < num_reamining_elements; ++elem_idx)
-    {
-        const TwoByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<TwoByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-        data.push_back(std::bit_cast<T>(uvalue));
-    }
-
-    return data;
-}
-
-template<FourByteArithmeticType T>
-inline std::vector<T>
-GetRootLevelValuesFromView(cmc::bits::vector_view lvl_data_start_view, const t8_gloidx_t mesh_offset, const t8_locidx_t num_local_elems, const std::vector<LevelPartition>& level_partition)
-{
-    cmc_assert(level_partition.size() >= 1);
-
-    /* Find the first relevant partition that is larger than the mesh offset */
-    auto start_partition_iter = level_partition.begin();
-    for (auto partition_iter = level_partition.begin(); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        if (partition_iter->elem_offset > static_cast<SizeType>(mesh_offset))
-        {
-           break;
-        } else
-        {
-            start_partition_iter = partition_iter;
-        }
-    }
-
-    /* Set the level view accordingly to the mesh offset and the previous partition */
-    const SizeType num_vals_to_skip = static_cast<SizeType>(mesh_offset) - start_partition_iter->elem_offset;
-    lvl_data_start_view.MoveToOffsetBitInStream(start_partition_iter->coding_byte_offset * cmc::bits::kCharBit
-                                                + num_vals_to_skip * sizeof(T) * cmc::bits::kCharBit);
-
-    std::vector<T> data;
-    data.reserve(num_local_elems);
-
-    int num_reamining_elements{num_local_elems};
-
-    SizeType last_element_offset = static_cast<SizeType>(mesh_offset);
-
-    for (auto partition_iter = std::next(start_partition_iter); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        /* Compute the next contiguous value sequence and extract it */
-        const int max_elems_to_extract = std::min<int>(static_cast<int>(partition_iter->elem_offset - last_element_offset), num_reamining_elements);
-
-        for (int elem_idx{0}; elem_idx < max_elems_to_extract; ++elem_idx)
-        {
-            const FourByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<FourByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-            data.push_back(std::bit_cast<T>(uvalue));
-        }
-
-        last_element_offset = partition_iter->elem_offset;
-        num_reamining_elements -= max_elems_to_extract;
-
-        if (num_reamining_elements <= 0) {break;}
-
-        /* Move to the next value sequence start */
-        lvl_data_start_view.MoveToNextVectorValueStart();
-    }
-
-    /* If there are still elements missing, they lay contiguoulsy in memory at that point and can be extarcted */
-    for (int elem_idx{0}; elem_idx < num_reamining_elements; ++elem_idx)
-    {
-        const FourByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<FourByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-        data.push_back(std::bit_cast<T>(uvalue));
-    }
-
-    return data;
-}
-
-template<EightByteArithmeticType T>
-inline std::vector<T>
-GetRootLevelValuesFromView(cmc::bits::vector_view lvl_data_start_view, const t8_gloidx_t mesh_offset, const t8_locidx_t num_local_elems, const std::vector<LevelPartition>& level_partition)
-{
-    cmc_assert(level_partition.size() >= 1);
-
-    /* Find the first relevant parition that is smaller than the mesh offset */
-    auto start_partition_iter = level_partition.begin();
-    for (auto partition_iter = level_partition.begin(); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        if (partition_iter->elem_offset > static_cast<SizeType>(mesh_offset))
-        {
-           break;
-        } else
-        {
-            start_partition_iter = partition_iter;
-        }
-    }
-
-    /* Set the level view accordingly to the mesh offset and the previous partition */
-    const SizeType num_vals_to_skip = static_cast<SizeType>(mesh_offset) - start_partition_iter->elem_offset;
-    lvl_data_start_view.MoveToOffsetBitInStream(start_partition_iter->coding_byte_offset * cmc::bits::kCharBit
-                                                + num_vals_to_skip * sizeof(T) * cmc::bits::kCharBit);
-
-    std::vector<T> data;
-    data.reserve(num_local_elems);
-
-    int num_reamining_elements{num_local_elems};
-
-    SizeType last_element_offset = static_cast<SizeType>(mesh_offset);
-
-    for (auto partition_iter = std::next(start_partition_iter); partition_iter != level_partition.end(); ++partition_iter)
-    {
-        /* Compute the next contigupus value sequence and extract it */
-        const int max_elems_to_extract = std::min<int>(static_cast<int>(partition_iter->elem_offset - last_element_offset), num_reamining_elements);
-
-        for (int elem_idx{0}; elem_idx < max_elems_to_extract; ++elem_idx)
-        {
-            const EightByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<EightByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-            data.push_back(std::bit_cast<T>(uvalue));
-        }
-
-        last_element_offset = partition_iter->elem_offset;
-        num_reamining_elements -= max_elems_to_extract;
-
-        if (num_reamining_elements <= 0) {break;}
-
-        /* Move to the next value sequence start */
-        lvl_data_start_view.MoveToNextVectorValueStart();
-    }
-
-    /* If there are still elements missing, they lay contiguoulsy in memory at that point and can be extracted */
-    for (int elem_idx{0}; elem_idx < num_reamining_elements; ++elem_idx)
-    {
-        const EightByteResidualType uvalue = lvl_data_start_view.GetNextBitSequence<EightByteResidualType>(sizeof(T) * cmc::bits::kCharBit);
-        data.push_back(std::bit_cast<T>(uvalue));
-    }
-
-    return data;
-}
-
 template<ArithmeticType T, int32_t DIM, int32_t N>
 void
 DecompressionVariableMultiData<T, DIM, N>::DecodeRootLevelValues()
@@ -381,182 +139,27 @@ DecompressionVariableMultiData<T, DIM, N>::DecodeRootLevelValues()
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
 void
-DecompressionVariableMultiData<T, DIM, N>::SetStartPositionForStreamDecoder(cmc::bits::StreamDecoder<SymbolType>& stream_decoder, const cmc::bits::vector_view level_encoding, const cmc::bits::vector_view lvl_mesh_encoding, const std::vector<LevelPartition>& level_partition_info, const SizeType mesh_offset, const SizeType num_local_elems)
+DecompressionVariableMultiData<T, DIM, N>::SetStartPositionForStreamDecoder(cmc::bits::StreamDecoder<SymbolType>& stream_decoder,
+                                                                            const cmc::bits::vector_view level_encoding,
+                                                                            const cmc::bits::vector_view lvl_mesh_encoding,
+                                                                            const std::vector<LevelPartition>& level_partition_info,
+                                                                            const SizeType mesh_offset, const SizeType num_local_elems)
 {
-    /* We need to determine an coding offset for each process in the decompression communicator.
-     * We know, the current (equal) partitioning of elements and the partitionining (elements, coding offset) from the compression communicator.
-     * Additionally, we know which elements will be refined wihtin this compression step.
-    */
-    const SizeType next_rank_starting_pos = mesh_offset + num_local_elems;
-
-    /* Iterate until we find the largest partition bound before the partiton start of the next rank */
-    int part_idx{0};
-    for (size_t idx{0}; idx < level_partition_info.size(); ++idx)
-    {
-        if (level_partition_info[idx].elem_offset < next_rank_starting_pos)
-        {
-            part_idx = idx;
-        } else
-        {
-            break;
-        }
-    }
-
-    /* Copy the view to determine the correct parallel offsets */
-    cmc::bits::vector_view lvl_mesh = lvl_mesh_encoding;
-
-    /* Set the mesh encoding correctly to the start of the offset */
-    const SizeType mesh_start_offset = (level_partition_info[part_idx].elem_offset <= mesh_offset ? mesh_offset : level_partition_info[part_idx].elem_offset);
-    lvl_mesh.MoveToOffsetBitInStream(mesh_start_offset);
-
-    SizeType num_entropy_codes_correction{0};
-    bool once_potential_incomplete_tree{true};
-
-    /* The last rank does not need a correction */
-    //if (this->shm_rank_ < this->shm_size_ - 1)
-    if (this->comm_rank_ < this->comm_size_ - 1)
-    {
-        /* Get the offset from the Partition Info */
-        const SizeType partition_bound = level_partition_info[part_idx].elem_offset;
-
-        /** Iterate the local elements until we arrive at the elem_offset and count from thereon the number of entropy codes up to the process end **/
-        /* Get the number of local trees */
-        const t8_locidx_t num_local_trees = t8_forest_get_num_local_trees(this->mesh_.GetMesh());
-        
-        /* Iterate over the local trees */
-        int num_elems_skipped{0};
-        for (t8_locidx_t tree_idx{0}; tree_idx < num_local_trees; ++tree_idx)
-        {
-            /* Get the local number of elements in the tree */
-            const t8_locidx_t num_elements_in_tree = t8_forest_get_tree_num_leaf_elements (this->mesh_.GetMesh(), tree_idx);
-
-            /* Check if we need to iterate through this tree or whether we can skip it completely */
-            if (mesh_offset + num_elems_skipped + num_elements_in_tree <= partition_bound)
-            {
-                /* Skip the whole tree */
-                num_elems_skipped += num_elements_in_tree;
-                continue;
-            }
-
-            /* Get the corresponding tree class */
-            const t8_eclass_t tree_class = t8_forest_get_tree_class (this->mesh_.GetMesh(), tree_idx);
-            
-            /* Get the scheme from the mesh */
-            const t8_scheme_c* scheme = t8_forest_get_scheme (this->mesh_.GetMesh());
-
-            t8_locidx_t tree_local_start_idx{0};
-            if (once_potential_incomplete_tree && mesh_offset <= partition_bound)
-            {
-                /* Compute the tree_local start idx for the potential for an potential incomplete tree offset */
-                tree_local_start_idx = partition_bound - mesh_offset - num_elems_skipped;
-                once_potential_incomplete_tree = false;
-            }
-
-            /* Check whether the tree refines regularly */
-            const bool refines_regular = not scheme->refines_irregular(tree_class);
-
-            if (refines_regular)
-            {
-                if (num_elements_in_tree < 1) {continue;}
-
-                /* Get the first element in the tree */
-                const t8_element_t *element = t8_forest_get_leaf_element_in_tree (this->mesh_.GetMesh(), tree_idx, 0);
-                /* Get the number of children elements an element refines to */
-                const int num_children = scheme->element_get_num_children(tree_class, element);
-
-                for (t8_locidx_t elem_idx{tree_local_start_idx}; elem_idx < num_elements_in_tree; ++elem_idx)
-                {
-                    /* Check whether this element will be refined during this iteration */
-                    if (lvl_mesh.GetNextBit())
-                    {
-                        /* Add this amount of entropy codes to the counter */
-                        num_entropy_codes_correction += num_children;
-                    }
-                }
-            } else
-            {
-                /* If the tree refines irregular, we need to check the number of children elements for each element */
-                /* We iterate through all elements and count the number of entropy codes that are stored */
-                for (t8_locidx_t elem_idx{tree_local_start_idx}; elem_idx < num_elements_in_tree; ++elem_idx)
-                {
-                    /* Check whether this element will be refined during this iteration */
-                    if (lvl_mesh.GetNextBit())
-                    {
-                        /* Get the element in the tree */
-                        const t8_element_t *element = t8_forest_get_leaf_element_in_tree (this->mesh_.GetMesh(), tree_idx, elem_idx);
-
-                        /* Get the number of elements this element refines to */
-                        const int elem_num_children = scheme->element_get_num_children(tree_class, element);
-
-                        /* Add this amount of entropy codes to the counter */
-                        num_entropy_codes_correction += elem_num_children;
-                    }
-                }
-            }
-
-            /* Update the processed elements */
-            num_elems_skipped += num_elements_in_tree;
-        }
-    }
-
-    /* Now, we need to exchange the corrections */
-    std::array<SizeType, 2> exchange_data{mesh_offset, num_entropy_codes_correction};
-
-    /* Allocate an ouput vector locally */
-    std::vector<SizeType> offset_array(2 * (this->comm_size_));
-
-    /* Exchange the data */
-    const int rv_all_gather_offset = MPI_Allgather(exchange_data.data(), 2, MPI_SIZE_TYPE, offset_array.data(), 2, MPI_SIZE_TYPE, this->comm_);
-    MPICheckError(rv_all_gather_offset);
-
-    /* Find first (non-local) partition bound */
-    int first_part_idx{0};
-    for (size_t idx{0}; idx < level_partition_info.size(); ++idx)
-    {
-        if (level_partition_info[idx].elem_offset > mesh_offset)
-        {
-           break;
-        } else
-        {
-            first_part_idx = idx;
-        }
-    }
-    
-    /* Get the relevant partition bound offset */
-    const SizeType first_partition_bound_offset = level_partition_info[first_part_idx].elem_offset;
-
-    int rank_offset{0};
-    /* Now, we need to find the first relevant rank for the entropy count correction */
-    for (int rank_idx{0}; rank_idx <= this->comm_rank_; ++rank_idx)
-    {
-        if (offset_array[2 * rank_idx] > first_partition_bound_offset)
-        {
-            break;
-        } else
-        {
-            rank_offset = rank_idx;
-        }
-    }
-
-    /* Count the number of entropy codes we need to correct the compression partition bound */
-    int num_entropy_codes_to_correct{0};
-    for (int rank_idx{rank_offset}; rank_idx < this->comm_rank_; ++rank_idx)
-    {
-        num_entropy_codes_to_correct += offset_array[2 * rank_idx + 1];
-    }
-
-    /* Set the start to the first relevant partition bound */
-    const SizeType level_entropy_offset = level_partition_info[first_part_idx].coding_byte_offset;
-
-    /* Set the level stream decoder correctly */
-    cmc::bits::vector_view adjusted_level_data = level_encoding;
-
-    adjusted_level_data.MoveToOffsetBitInStream(level_entropy_offset * cmc::bits::kCharBit);
+    /* Compute the adjusted level view and the number of entropy codes that need to be skipped for the decompressor */
+    auto [adjusted_level_data, num_entropy_codes_to_correct] =
+        cmc::par::DetermineEntropyCodesToSkip(level_encoding,
+                                              lvl_mesh_encoding,
+                                              level_partition_info,
+                                              this->mesh_.GetMesh(),
+                                              mesh_offset, num_local_elems,
+                                              this->comm_,
+                                              this->comm_rank_,
+                                              this->comm_size_);
 
     /* Set the adjusted in the stream decoder */
     stream_decoder.StartDecoding(adjusted_level_data);
 
-    for (int entropy_skip_idx{0}; entropy_skip_idx < num_entropy_codes_to_correct; ++entropy_skip_idx)
+    for (uint64_t entropy_skip_idx{0}; entropy_skip_idx < num_entropy_codes_to_correct; ++entropy_skip_idx)
     {
         /* We are reading the next bit, if it is a refinement we discard the entropy codes and move on;
          * in case the element remains unchanged, we just move on with the next bit */
@@ -656,11 +259,8 @@ RefinementIterationData<T, DIM>::PerformRefinement(const std::vector<cmc::util::
             fam_predictions[elem_idx] = unpredicted_value;
         } else
         {
-            /* Get the quantization bin from the entropy code */
-            const auto [was_prediction_greater, quant_bin] = GetQuantizationBinFromEntropySymbol(symbol);
-
             /* Apply the de-quantization */
-            fam_predictions[elem_idx] += ((was_prediction_greater ? -2.0 : +2.0) * permitted_abs_error[elem_idx] * quant_bin);
+            fam_predictions[elem_idx] = cmc::par::lossy::multi_res::DeQuantizePrediction<T>(fam_predictions[elem_idx], symbol, permitted_abs_error[elem_idx]);
         }
     }
 
@@ -985,9 +585,6 @@ DecompressionVariableMultiData<T, DIM, N>::ReconstructErrorMesh()
 
     /* Create a shared memory window */
     MPI_Win error_mesh_window;
-
-    /* The root rank holds the begnning of the shared memory window */
-    constexpr int root_rank{0};
 
     /* Compute equal distributions for the encoded error mesh */
     const SizeType num_global_vals = this->compression_info_.num_bytes_global_error_mesh_encoding / sizeof(uint64_t);

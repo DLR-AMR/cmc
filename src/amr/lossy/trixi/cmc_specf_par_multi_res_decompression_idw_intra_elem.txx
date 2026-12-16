@@ -72,11 +72,8 @@ PerformElementDecoding(cmc::bits::StreamDecoder<SymbolType>& stream_decoder, con
 
         } else
         {
-            /* Get the quantization bin from the entropy code */
-            const auto [was_prediction_greater, quant_bin] = GetQuantizationBinFromEntropySymbol(symbol);
-
             /* Apply the de-quantization */
-            predictions[control_val_indices[cidx]] = coarse_predictor + ((was_prediction_greater ? -2.0 : +2.0) * permitted_abs_error * quant_bin);
+            predictions[control_val_indices[cidx]] = cmc::par::lossy::multi_res::DeQuantizePrediction<T>(coarse_predictor, symbol, permitted_abs_error);
         }
 
         /* Store the predicted values as a control value */
@@ -105,14 +102,11 @@ PerformElementDecoding(cmc::bits::StreamDecoder<SymbolType>& stream_decoder, con
 
         } else
         {
-            /* Get the quantization bin */
-            const auto [was_prediction_greater, quant_bin] = GetQuantizationBinFromEntropySymbol(symbol);
-
             /* Perform the IDW prediction */
             const T prediction = cmc::par::lossy::idw::util::ComputePrediction<T, DIM>(prediction_control_values, reference_coordinates[prediciton_indices[iidx]]);
 
             /* Perform the de-quantization */
-            predictions[prediciton_indices[iidx]] = prediction + ((was_prediction_greater ? -2.0 : +2.0) * permitted_abs_error * quant_bin);
+            predictions[prediciton_indices[iidx]] = cmc::par::lossy::multi_res::DeQuantizePrediction<T>(prediction, symbol, permitted_abs_error);
         }
     }
 

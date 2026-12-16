@@ -19,7 +19,6 @@ namespace cmc::par::lossless::multi_res
 
 /* Forward declaration of the general compression variable */
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 class CompressionVariableMultiData;
 
 /* Typedef for the general case with one data point per variable */
@@ -32,13 +31,13 @@ struct DataOutput;
 
 /* Actual class definition of the compression variable */
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 class CompressionVariableMultiData
 {
 public:
     CompressionVariableMultiData() = delete;
     CompressionVariableMultiData(std::string name, t8_forest_t forest, const std::span<T> data)
     : name_(name), mesh_(forest), init_data_(data) {
+        static_assert(DIM >= 1 && DIM <= 4);
         /* Get the MPI communicator from the mesh */
         this->comm_ = t8_forest_get_mpicomm(forest);
         /* Get the rank and the size of the communicator */
@@ -75,12 +74,15 @@ private:
     void Repartition(t8_forest_t adapted_mesh, std::vector<T>& adapted_data);
     bool HasIntraElementCompression() const;
     bool IsAlreadyPartitionedForCoarsening() const;
-    void GenerateOuputStreams();
+    void GenerateOuputStreams(const std::vector<PartitionInfo>& global_partition_info);
     void AppendVariableHeaderToStream(std::vector<uint64_t>& stream, const SizeType global_byte_count, const SizeType start_root_level_encoding_offset,
                                       const int mesh_compression_levels, const std::vector<SizeType>& global_bytes_per_level);
-    std::vector<std::vector<uint64_t>> AdjustLevelMeshEncodings(const std::vector<PartitionInfo>& partition_info, const int num_global_mesh_encoding_steps,
-                                                               const int num_global_encoding_steps);
-    void CollectMeshEncodingOnTheRootRank(const std::vector<PartitionInfo>& global_partition_info, const SizeType num_global_encoding_steps, const SizeType num_global_mesh_encoding_steps, const std::vector<std::vector<uint64_t>>& offseted_level_mesh_encodings);
+    //std::vector<std::vector<uint64_t>> AdjustLevelMeshEncodings(const std::vector<PartitionInfo>& partition_info, const int num_global_mesh_encoding_steps,
+    //                                                           const int num_global_encoding_steps);
+    //void CollectMeshEncodingOnTheRootRank(const std::vector<PartitionInfo>& global_partition_info, const SizeType num_global_encoding_steps, const SizeType num_global_mesh_encoding_steps, const std::vector<std::vector<uint64_t>>& offseted_level_mesh_encodings);
+    void CollectMeshEncodingOnTheRootRank(const std::vector<PartitionInfo>& global_partition_table);
+    uint64_t ComputeGlobalFileSize(const std::vector<PartitionInfo>& global_partition_info) const;
+    std::vector<PartitionInfo> GatherPartitionInfo();
 
     /* The name of the variable */
     std::string name_;
@@ -118,10 +120,12 @@ private:
     /* Data to be written out generated after compression */
     uint64_t global_compressed_byte_count_{0};
     std::vector<DataOutput<T>> output_streams_;
+
+    /* A flag whether the compression has been carried out */
+    bool is_already_compressed_{false};
 };
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 inline void
 CompressionVariableMultiData<T, DIM, N>::SetMaximumInitialElementLevel(const int max_init_elem_level)
 {
@@ -129,7 +133,6 @@ CompressionVariableMultiData<T, DIM, N>::SetMaximumInitialElementLevel(const int
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 inline void
 CompressionVariableMultiData<T, DIM, N>::SetIsMeshAlreadyPartitionedForCoarsening(const bool is_partitioned_for_coarsening)
 {
@@ -137,7 +140,6 @@ CompressionVariableMultiData<T, DIM, N>::SetIsMeshAlreadyPartitionedForCoarsenin
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 inline bool
 CompressionVariableMultiData<T, DIM, N>::HasIntraElementCompression() const
 {
@@ -145,7 +147,6 @@ CompressionVariableMultiData<T, DIM, N>::HasIntraElementCompression() const
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 inline bool
 CompressionVariableMultiData<T, DIM, N>::IsAlreadyPartitionedForCoarsening() const
 {
@@ -153,7 +154,6 @@ CompressionVariableMultiData<T, DIM, N>::IsAlreadyPartitionedForCoarsening() con
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 inline bool
 CompressionVariableMultiData<T, DIM, N>::IsCompressionProgressing() const
 {
@@ -161,7 +161,6 @@ CompressionVariableMultiData<T, DIM, N>::IsCompressionProgressing() const
 }
 
 template<ArithmeticType T, int32_t DIM>
-requires Dimension<DIM>
 struct CoarseningIterationData
 {
     CoarseningIterationData(const std::span<T> current_data, const int32_t init_max_level, const int32_t coarsening_step)
@@ -183,7 +182,6 @@ struct CoarseningIterationData
 };
 
 template<ArithmeticType T, int32_t DIM>
-requires Dimension<DIM>
 inline void
 CoarseningIterationData<T, DIM>::LeaveElementUnchanged(const int local_idx)
 {
@@ -212,39 +210,37 @@ CreatePredictors(const std::span<T> values)
 }
 
 template<typename T, int32_t DIM>
-requires Dimension<DIM>
 struct Residuals;
 
 template<typename T, int32_t DIM>
-requires Dimension<DIM> && OneByteArithmeticType<T>
+requires OneByteArithmeticType<T>
 struct Residuals<T, DIM>
 {
     std::array<OneByteResidualType, kNumMaxChildrenElements<DIM>> residuals{};
 };
 
 template<typename T, int32_t DIM>
-requires Dimension<DIM> && TwoByteArithmeticType<T>
+requires TwoByteArithmeticType<T>
 struct Residuals<T, DIM>
 {
     std::array<TwoByteResidualType, kNumMaxChildrenElements<DIM>> residuals{};
 };
 
 template<typename T, int32_t DIM>
-requires Dimension<DIM> && FourByteArithmeticType<T>
+requires FourByteArithmeticType<T>
 struct Residuals<T, DIM>
 {
     std::array<FourByteResidualType, kNumMaxChildrenElements<DIM>> residuals{};
 };
 
 template<typename T, int32_t DIM>
-requires Dimension<DIM> && EightByteArithmeticType<T>
+requires EightByteArithmeticType<T>
 struct Residuals<T, DIM>
 {
     std::array<EightByteResidualType, kNumMaxChildrenElements<DIM>> residuals{};
 };
 
 template<ArithmeticType T, int32_t DIM>
-requires Dimension<DIM>
 inline void
 CoarseningIterationData<T, DIM>::PerformExtraction(const int local_idx, const int num_elements)
 {
@@ -304,7 +300,6 @@ CoarseningIterationData<T, DIM>::PerformExtraction(const int local_idx, const in
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 inline void
 CompressionVariableMultiData<T, DIM, N>::Repartition(t8_forest_t adapted_mesh, std::vector<T>& adapted_data)
 {
@@ -347,7 +342,6 @@ CompressionVariableMultiData<T, DIM, N>::Repartition(t8_forest_t adapted_mesh, s
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 CompressionVariableMultiData<T, DIM, N>::DetermineMaxInitElementLevel()
 {
@@ -391,7 +385,6 @@ CompressionVariableMultiData<T, DIM, N>::DetermineMaxInitElementLevel()
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 std::vector<cmc::entropy_coding::huffman::EntropySymbol<SymbolType>>
 ExchangeIntraElementEntropySymbols(const std::vector<IntraElementCoding<T, DIM, N>>& elem_coding, const MPI_Comm comm)
 {
@@ -442,7 +435,6 @@ ExchangeIntraElementEntropySymbols(const std::vector<IntraElementCoding<T, DIM, 
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 inline void
 CompressionVariableMultiData<T, DIM, N>::PerformIntraElementCompression()
 {
@@ -534,7 +526,6 @@ CheckIfElementIsEligibleForCoarsening(const int current_coarsening_level, const 
 }
 
 template<typename T, int32_t DIM>
-requires Dimension<DIM>
 inline t8_locidx_t
 LosslessMultiResCompression (t8_forest_t forest,
                              t8_forest_t forest_from,
@@ -568,10 +559,14 @@ LosslessMultiResCompression (t8_forest_t forest,
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 CompressionVariableMultiData<T, DIM, N>::Compress()
 {
+    if (this->is_already_compressed_) [[unlikely]]
+    {
+        cmc_err_msg("The variable has already been compressed!");
+    }
+
     cmc_global_msg("The lossless multi-resolution compression of variable ", this->name_, " is performed.");
     /* Potentially, gather the maximum present element level */
     this->DetermineMaxInitElementLevel();
@@ -622,10 +617,12 @@ CompressionVariableMultiData<T, DIM, N>::Compress()
     this->EncodeData();
 
     cmc_global_msg("The lossless multi-resolution compression of variable ", this->name_, " has been completed.");
+
+    /* Indicate that the compression has been carried out */
+    this->is_already_compressed_ = true;
 }
 
 template<ArithmeticType T, int32_t DIM>
-requires Dimension<DIM>
 std::vector<cmc::entropy_coding::huffman::EntropySymbol<SymbolType>>
 ExchangeEntropySymbols(const std::vector<std::vector<ElemEncodingData<T, DIM>>>& levelwise_residuals, const MPI_Comm comm)
 {
@@ -739,7 +736,6 @@ PerformRootLevelEncoding(const std::vector<T>& data_)
 }
 //TODO: IF uneven num root elements per process, we have gaps in the encoding if the type is not 64-bit
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 std::vector<uint64_t>
 CompressionVariableMultiData<T, DIM, N>::EncodeRootLevelData() const
 {    
@@ -747,7 +743,6 @@ CompressionVariableMultiData<T, DIM, N>::EncodeRootLevelData() const
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 CompressionVariableMultiData<T, DIM, N>::EncodeData()
 {
@@ -804,33 +799,6 @@ CompressionVariableMultiData<T, DIM, N>::EncodeData()
                 /* Define a refernce for the ease of notation */
                 const ElemEncodingData<T, DIM>& coarse_data = lvl_coarsening_data[coarsening_data_idx];
 
-                #if 0
-                //Blocked Encoding, first all entropy codes than all residuals; however decoding in parallel is deteriorated by this
-                /* Encode this elements entropy codes */
-                for (int child_elem_idx{0}; child_elem_idx < coarse_data.num_elements; ++child_elem_idx)
-                {
-                    //cmc::cmc_global_msg("Elem idx: ", child_elem_idx, ", value: ", static_cast<int>(coarse_data.entropy_symbols[child_elem_idx]));
-                    /* Encode the entropy symbol */
-                    const cmc::entropy_coding::huffman::HuffmanCode code = entropy_coder.EncodeSymbol(coarse_data.entropy_symbols[child_elem_idx]);
-
-                    /* Serialize the encoded entropy symbol */
-                    lvl_data.AppendBits(code.code_word, static_cast<int>(sizeof(cmc::entropy_coding::huffman::HuffmanCodeWord) * cmc::bits::kCharBit - code.code_length), 0);
-                }
-
-                /* Encode this elements residuals */
-                for (int child_elem_idx{0}; child_elem_idx < coarse_data.num_elements; ++child_elem_idx)
-                {
-                    /* Retrieve the LZC from the entropy symbol */
-                    const int lzc = GetLZCFromEntropySymbol(coarse_data.entropy_symbols[child_elem_idx]);
-
-                    /* We do not need to encode the implicit given one-bit following the LZC */
-                    if (lzc + 1 < sizeof(T) * cmc::bits::kCharBit) [[likely]]
-                    {
-                        /* Append the significant reisdual bits */
-                        lvl_data.AppendBits(coarse_data.residuals[child_elem_idx], lzc + 1, 0);
-                    }
-                }
-                #else
                 //Interleaved Encoding, always pair of entropy code and corresponding reisdual
                 for (int child_elem_idx{0}; child_elem_idx < static_cast<int>(coarse_data.num_elements); ++child_elem_idx)
                 {
@@ -850,7 +818,6 @@ CompressionVariableMultiData<T, DIM, N>::EncodeData()
                         lvl_data.AppendBits(coarse_data.residuals[child_elem_idx], lzc + 1, 0);
                     }
                 }
-                #endif
 
                 /* Update the coarsening data accessing index */
                 ++coarsening_data_idx;
@@ -915,7 +882,6 @@ GetPartitionTableSize(const int mesh_compression_levels, const bool has_intra_el
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 CompressionVariableMultiData<T, DIM, N>::AppendVariableHeaderToStream(std::vector<uint64_t>& stream, const SizeType global_byte_count, const SizeType start_root_level_encoding_offset,
                                                                       const int mesh_compression_levels, const std::vector<SizeType>& global_bytes_per_level)
@@ -1008,277 +974,97 @@ CompressionVariableMultiData<T, DIM, N>::AppendVariableHeaderToStream(std::vecto
     stream.push_back(cmc::bits::ConvertToBigEndian<SizeType>(this->serialized_intra_element_entropy_dictionary_.size() * sizeof(uint64_t)));
 
     /* Store the length of the global mesh encoding */
-    cmc_assert(not this->global_mesh_encoding_.empty());
+    cmc_assert(this->global_mesh_encoding_.size() == ComputeGlobalMeshEncodingLength(this->num_elements_per_level_));
     stream.push_back(cmc::bits::ConvertToBigEndian<SizeType>(static_cast<SizeType>(this->global_mesh_encoding_.size() * sizeof(uint64_t))));
 }
 
-inline void
-AppendPartitionTableToStream(std::vector<uint64_t>& root_rank_start_stream_no_frac, const std::vector<PartitionInfo>& global_partition_info, const int num_global_encoding_steps, const int comm_size)
+template<ArithmeticType T, int32_t DIM, int32_t N>
+uint64_t
+CompressionVariableMultiData<T, DIM, N>::ComputeGlobalFileSize(const std::vector<PartitionInfo>& global_partition_info) const
 {
-    cmc_assert(num_global_encoding_steps * comm_size == static_cast<int>(global_partition_info.size()));
+    /* Number of mesh encoding steps */
+    const int num_global_mesh_encoding_steps = this->levelwise_encoded_data_.size();
 
-    /* We iterate over all levels and store the computed offset originating from the partitioning */
-    for (int lvl_idx{0}; lvl_idx < num_global_encoding_steps; ++lvl_idx)
+    /* Number of overall encdoing steps */
+    const int num_global_encoding_steps = this->levelwise_encoded_data_.size() + (this->HasIntraElementCompression() ? 1 : 0);
+
+    /* Determine the start_offset, e.g. the number of bytes that will be prepended by the root rank to the compressed data */
+    const uint64_t start_encoding_offset_ = GetVarHeaderSize(num_global_mesh_encoding_steps, this->HasIntraElementCompression())
+                                            + GetPartitionTableSize(num_global_mesh_encoding_steps, this->HasIntraElementCompression(), this->comm_size_)
+                                            + this->serialized_entropy_dictionary_.size() * sizeof(uint64_t)
+                                            + this->serialized_intra_element_entropy_dictionary_.size() * sizeof(uint64_t)
+                                            + ComputeGlobalMeshEncodingLength(this->num_elements_per_level_) * sizeof(uint64_t);
+
+    /* Start encoding offset */
+    uint64_t current_byte_offset{start_encoding_offset_};
+
+    /* Determine process-locally the offsets writing the data to the file */
+    for (int mesh_lvl_idx{0}; mesh_lvl_idx < num_global_mesh_encoding_steps; ++mesh_lvl_idx)
     {
-        SizeType intra_level_elem_count_offset{0};
-        SizeType intra_level_coding_byte_offset{0};
-
-        /* We iterate through all ranks */
-        for (int rank_id{0}; rank_id < comm_size; ++rank_id)
+        /* On each mesh encoding level, each process has the opportunity to write data */
+        for (int rank_id{0}; rank_id < this->comm_size_; ++rank_id)
         {
-            /* We store the current offset for this rank */
-            root_rank_start_stream_no_frac.push_back(cmc::bits::ConvertToBigEndian<SizeType>(intra_level_elem_count_offset));
-            root_rank_start_stream_no_frac.push_back(cmc::bits::ConvertToBigEndian<SizeType>(intra_level_coding_byte_offset));
-
-            /* Compute the access index */
-            const int access_idx = rank_id * num_global_encoding_steps + lvl_idx;
-
-            /* And add the lengths from this rank to the offsets */
-            intra_level_elem_count_offset += global_partition_info[access_idx].num_elems;
-            intra_level_coding_byte_offset += global_partition_info[access_idx].num_bytes_encoding;
+            /* Add up the encoding lengths of all processes */
+            const int allgather_access_idx = rank_id * num_global_encoding_steps + mesh_lvl_idx;
+            /* Add the length of the corresponding stream */
+            current_byte_offset += global_partition_info[allgather_access_idx].num_bytes_encoding;
         }
     }
-}
 
-inline std::vector<SizeType>
-ComputeGlobalBytesPerLevel(const std::vector<PartitionInfo>& global_partition_info, const int num_global_encoding_steps, const int comm_size)
-{
-    std::vector<SizeType> bytes_per_lvl;
-    bytes_per_lvl.reserve(global_partition_info.size());
-
-    for (int lvl_idx{0}; lvl_idx < num_global_encoding_steps; ++lvl_idx)
+    /* Potentially, add the intra element compression */
+    if (this->HasIntraElementCompression())
     {
-        SizeType num_bytes{0};
-        for (int rank_id{0}; rank_id < comm_size; ++rank_id)
+        /* Iterate over all ranks and let them store their intra element coding */
+        for (int rank_id{0}; rank_id < this->comm_size_; ++rank_id)
         {
-            const int access_idx = rank_id * num_global_encoding_steps + lvl_idx;
-            num_bytes += global_partition_info[access_idx].num_bytes_encoding;
+            const int allgather_access_idx = rank_id * num_global_encoding_steps + num_global_mesh_encoding_steps;
+            /* Add the length of the corresponding stream */
+            current_byte_offset += global_partition_info[allgather_access_idx].num_bytes_encoding;
         }
-
-        cmc::cmc_debug_msg("Compression level: ", lvl_idx, "; global bytes on this level: ", num_bytes);
-
-        bytes_per_lvl.push_back(num_bytes);
     }
 
-    return bytes_per_lvl;
+    /* Now after storing the offsets of each rank on each level, we are left with the overall byte count of this compressed variable */
+    return static_cast<uint64_t>(current_byte_offset);
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
-std::vector<std::vector<uint64_t>>
-CompressionVariableMultiData<T, DIM, N>::AdjustLevelMeshEncodings(const std::vector<PartitionInfo>& partition_info, const int num_global_mesh_encoding_steps , const int num_global_encoding_steps)
-{
-    cmc_assert(num_global_mesh_encoding_steps >= 1);
-    const int num_coarsening_encodings = num_global_mesh_encoding_steps - 1;
-    cmc_assert(num_coarsening_encodings == static_cast<int>(this->coarsening_indications_.size()));
-
-    std::vector<std::vector<uint64_t>> offseted_level_mesh_encodings;
-    offseted_level_mesh_encodings.reserve(num_coarsening_encodings);
-
-    for (int lvl_idx{0}; lvl_idx < num_coarsening_encodings; ++lvl_idx)
-    {
-        SizeType lvl_elem_offset{0};
-
-        /* Count this levels offset */
-        for (int rank_idx{0}; rank_idx < this->comm_rank_; ++rank_idx)
-        {
-            const int access_idx = rank_idx * num_global_encoding_steps + lvl_idx + 1;
-            lvl_elem_offset += partition_info[access_idx].num_elems;
-        }
-
-        /* We only store the mesh level encoding if there are actual signficant bits, otherwise we store an empty vector */
-        if (this->coarsening_indications_[num_coarsening_encodings - 1 - lvl_idx].size() == 0) [[unlikely]]
-        {
-           offseted_level_mesh_encodings.emplace_back(std::vector<uint64_t>());
-           continue;
-        }
-
-        /* Compute the local offset */
-        const int shift = lvl_elem_offset % (sizeof(uint64_t) * cmc::bits::kCharBit);
-
-        /* Get the offseted byte stream */
-        offseted_level_mesh_encodings.emplace_back(this->coarsening_indications_[num_coarsening_encodings - 1 - lvl_idx].GetSerializedOffsetByteStreamBE(shift));
-    }
-
-    return offseted_level_mesh_encodings;
-}
-
-inline SizeType
-ComputeGlobalMeshEncodingLength(const std::vector<SizeType> global_elems_per_level)
-{
-    SizeType num_bytes{0};
-    for (auto lvl_iter = global_elems_per_level.begin(); lvl_iter != global_elems_per_level.end(); ++lvl_iter)
-    {
-        num_bytes += (*lvl_iter) / (sizeof(uint64_t) * cmc::bits::kCharBit) + ((*lvl_iter) % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0);
-    }
-
-    cmc::cmc_debug_msg("Number of bytes for global mesh encoding: ", num_bytes);
-    
-    return num_bytes;
-}
-
-template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
-CompressionVariableMultiData<T, DIM, N>::CollectMeshEncodingOnTheRootRank(const std::vector<PartitionInfo>& global_partition_info, const SizeType num_global_encoding_steps, const SizeType num_global_mesh_encoding_steps,  const std::vector<std::vector<uint64_t>>& offseted_level_mesh_encodings)
+CompressionVariableMultiData<T, DIM, N>::CollectMeshEncodingOnTheRootRank(const std::vector<PartitionInfo>& global_partition_table)
 {
-    /* Compute the number of mesh encoding levels */
-    const int num_levels = this->coarsening_indications_.size();
-    cmc_assert(num_levels == static_cast<int>(num_global_mesh_encoding_steps) - 1);
+    const int kRecvRank = 0;
 
-    /* Allocate an output vector */
-    std::vector<SizeType> elems_per_level;
-    elems_per_level.reserve(this->coarsening_indications_.size());
+    /* Number of overall encdoing steps */
+    const int num_global_encoding_steps = this->levelwise_encoded_data_.size() + (this->HasIntraElementCompression() ? 1 : 0);
 
-    cmc_assert(num_levels >= 1);
+    /* Number of mesh encoding steps */
+    const int num_global_mesh_encoding_steps = this->levelwise_encoded_data_.size();
 
-    for (int lvl_idx{0}; lvl_idx < num_levels; ++lvl_idx)
-    {
-        SizeType global_elems_level{0};
-        /* Count this levels offset */
-        for (int rank_idx{0}; rank_idx < this->comm_size_; ++rank_idx)
-        {
-            const int access_idx = rank_idx * num_global_encoding_steps + lvl_idx + 1;
-            global_elems_level += global_partition_info[access_idx].num_elems;
-        }
+    /* Compute the offseted mesh encodings */
+    const std::vector<std::vector<uint64_t>> offseted_level_mesh_encodings =
+        cmc::par::AdjustEncodedMeshLevelEncodings(global_partition_table,
+                                                  this->coarsening_indications_,
+                                                  num_global_mesh_encoding_steps,
+                                                  num_global_encoding_steps,
+                                                  this->comm_rank_);
 
-        elems_per_level.push_back(global_elems_level);
-    }
+    /* Compute the global mesh encoding */
+    std::vector<uint64_t> global_mesh_encoding =
+        cmc::par::CollectMeshEncodingOnRank(kRecvRank, this->comm_,
+                                            offseted_level_mesh_encodings,
+                                            global_partition_table,
+                                            this->num_elements_per_level_,
+                                            num_global_encoding_steps);
 
-    if (this->comm_rank_ != kRootRank)
-    {
-        /* Count overall length of accumulated message */
-        SizeType num_bytes_msg{0};
-        for (const auto& lvl_mesh_encoding : offseted_level_mesh_encodings)
-        {
-            num_bytes_msg += lvl_mesh_encoding.size();
-        }
-
-        std::vector<uint64_t> message;
-        message.reserve(num_bytes_msg);
-
-        /* Setup the message accordingly */
-        for (const auto& lvl_mesh_encoding : offseted_level_mesh_encodings)
-        {
-            std::copy_n(lvl_mesh_encoding.begin(), lvl_mesh_encoding.size(), std::back_inserter(message));
-        }
-
-        /* Send the message to the root rank */
-        const int rv_send = MPI_Send(message.data(), message.size(), MPI_UINT64_T, kRootRank, kTagMeshEncoding, this->comm_);
-        MPICheckError(rv_send);
-    } else
-    {
-        /* Allocate a vector collecting the messages from the other ranks */
-        const int num_expected_msgs = this->comm_size_ - 1;
-
-        std::vector<std::vector<uint64_t>> recv_messages(num_expected_msgs);
-        recv_messages.reserve(num_expected_msgs);
-
-
-        /* Receive all messages from the other ranks collecting their process-local mesh encoding for all levels */
-        for (int msg_idx{0}; msg_idx < num_expected_msgs; ++msg_idx)
-        {
-            /* Wait for a message to be received  */
-            MPI_Status probe_status;
-            const int rv_probe = MPI_Probe(MPI_ANY_SOURCE, kTagMeshEncoding, this->comm_, &probe_status);
-            MPICheckError(rv_probe);
-
-            /* Get the sending rank */
-            const int source_rank = probe_status.MPI_SOURCE;
-
-            /* Get the count */
-            int num_elements{0};
-            const int rv_count = MPI_Get_count(&probe_status, MPI_UINT64_T, &num_elements);
-            MPICheckError(rv_count);
-
-            /* Allocate the vector */
-            recv_messages[source_rank - 1] = std::vector<uint64_t>(num_elements);
-
-            /* Receive the message */
-            const int rv_recv = MPI_Recv(recv_messages[source_rank - 1].data(), num_elements, MPI_UINT64_T, source_rank, kTagMeshEncoding, this->comm_, MPI_STATUS_IGNORE);
-            MPICheckError(rv_recv);
-        }
-        
-        /* After all expeceted messages have been received, we process them and create the global level-wise mesh encoding */
-
-        /* Compute the number of bytes for the global level-wise mesh encoding */
-        SizeType mesh_encoding_vals{0};
-        for (int lvl_idx{0}; lvl_idx < num_levels; ++lvl_idx)
-        {
-            mesh_encoding_vals += (elems_per_level[lvl_idx] / (sizeof(uint64_t) * cmc::bits::kCharBit) + (elems_per_level[lvl_idx] % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0));
-        }
-
-        /* Allocate mesh encoding */
-        std::vector<uint64_t> global_mesh_encoding;
-        global_mesh_encoding.reserve(mesh_encoding_vals);
-
-        std::vector<SizeType> level_rank_offsets(this->comm_size_ - 1, 0);
-
-        for (int lvl_idx{0}; lvl_idx < num_levels; ++lvl_idx)
-        {
-            SizeType current_elem_offset{0};
-
-            /* Copy the root-local part into the global mesh encoding */
-            std::copy_n(offseted_level_mesh_encodings[lvl_idx].begin(), offseted_level_mesh_encodings[lvl_idx].size(), std::back_inserter(global_mesh_encoding));
-
-            cmc_assert(not global_mesh_encoding.empty());
-            if (global_mesh_encoding.empty()) [[unlikely]] {global_mesh_encoding.push_back(uint64_t{0});}
-            
-            /* Update the offset by the root local elements */
-            current_elem_offset += global_partition_info[lvl_idx + 1].num_elems;
-
-            /* Iterate over the root level from all other ranks and append their encodings */
-            for (int rank_idx{1}; rank_idx < this->comm_size_; ++rank_idx)
-            {
-                const int access_idx = rank_idx * num_global_encoding_steps + lvl_idx + 1;
-
-                const SizeType lvl_rank_num_elems = global_partition_info[access_idx].num_elems;
-
-                if (lvl_rank_num_elems > 0) [[likely]]
-                {
-                    const SizeType lvl_rank_bits = lvl_rank_num_elems + (current_elem_offset % (sizeof(uint64_t) * cmc::bits::kCharBit));
-                    SizeType start_idx{0};
-                    SizeType num_vals_to_copy = lvl_rank_bits / (sizeof(uint64_t) * cmc::bits::kCharBit) + (lvl_rank_bits % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0);
-
-                    /* Check whether we need to interleave the first value */
-                    if (current_elem_offset % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0) [[likely]]
-                    {
-                        /* Interleave the first byte */
-                        global_mesh_encoding.back() |= recv_messages[rank_idx - 1].operator[](level_rank_offsets[rank_idx - 1]);
-                        start_idx = 1;
-                        --num_vals_to_copy;
-                    }
-
-                    if (num_vals_to_copy > 0) [[likely]]
-                    {
-                        /* Copy the remaining bytes over */
-                        std::copy_n(&(recv_messages[rank_idx - 1].operator[](level_rank_offsets[rank_idx - 1] + start_idx)), num_vals_to_copy, std::back_inserter(global_mesh_encoding));
-                    }
-
-                    /* Update the element offset */
-                    current_elem_offset += lvl_rank_num_elems;
-
-                    /* Store the offset of this rank for the next level */
-                    level_rank_offsets[rank_idx - 1] += (lvl_rank_bits / (sizeof(uint64_t) * cmc::bits::kCharBit) + (lvl_rank_bits % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0));
-                }
-            }
-        }
-
-        /* Store the global mesh encoding on the root rank */
-        this->global_mesh_encoding_ = std::move(global_mesh_encoding);
-    }
-
-    /* Store the number of global elements per level */
-    this->num_elements_per_level_ = std::move(elems_per_level);
+    /* Store the global mesh encoding on the root rank */
+    this->global_mesh_encoding_ = std::move(global_mesh_encoding);
 }
 
-//TODO: Make several intra element compression levels possible
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
-CompressionVariableMultiData<T, DIM, N>::GenerateOuputStreams()
+CompressionVariableMultiData<T, DIM, N>::GenerateOuputStreams(const std::vector<PartitionInfo>& global_partition_info)
 {
     cmc_assert(this->output_streams_.empty() == true);
+    cmc_assert(this->comm_size_ * this->level_partitioning_info_.size() == global_partition_info.size());
 
     /* Number of mesh encoding steps */
     const int num_global_mesh_encoding_steps = this->levelwise_encoded_data_.size();
@@ -1286,31 +1072,8 @@ CompressionVariableMultiData<T, DIM, N>::GenerateOuputStreams()
     /* Number of overall encdoing steps */
     const int num_global_encoding_steps = this->levelwise_encoded_data_.size() + (this->HasIntraElementCompression() ? 1 : 0);
 
-    /* On the root level encoding, we do not have a partition table */
-    cmc_assert(static_cast<size_t>(num_global_encoding_steps) == this->level_partitioning_info_.size());
-    const int num_partition_infos = this->level_partitioning_info_.size();
-
-    /*** Collect the partition table on the root rank ***/
-    MPI_Datatype PartitionInfoMPIType;
-    CreatePartitionInfoMPIType(&PartitionInfoMPIType);
-
-    /* Allocate memory for the offsets and the encoding lengths */
-    std::vector<PartitionInfo> global_partition_info(this->comm_size_ * num_partition_infos);
-
-    /* Allgather the local offsets and encoding lengths */
-    const int rv_allgather = MPI_Allgather(this->level_partitioning_info_.data(), num_partition_infos, PartitionInfoMPIType,
-                                           global_partition_info.data(), num_partition_infos, PartitionInfoMPIType, this->comm_);
-    MPICheckError(rv_allgather);
-
-    /* Free the constructed MPI data type */
-    const int rv_type_free = MPI_Type_free(&PartitionInfoMPIType);
-    MPICheckError(rv_type_free);
-
-    /* Exchange the mesh level encodings */
-    std::vector<std::vector<uint64_t>> offseted_level_mesh_encodings = this->AdjustLevelMeshEncodings(global_partition_info, num_global_mesh_encoding_steps, num_global_encoding_steps);
-
     /* Collect the global level-wise mesh encoding on the root rank */
-    this->CollectMeshEncodingOnTheRootRank(global_partition_info, num_global_encoding_steps, num_global_mesh_encoding_steps, offseted_level_mesh_encodings);
+    this->CollectMeshEncodingOnTheRootRank(global_partition_info);
 
     /* Allocate a vector for the data output */
     this->output_streams_.reserve(num_global_encoding_steps);
@@ -1436,28 +1199,47 @@ CompressionVariableMultiData<T, DIM, N>::GenerateOuputStreams()
     /* Now, all offsets and encoding streams have been added, and the ouput data is fully prepared for writing */
 }
 
-inline void 
-CheckMPIWriteCorrectness(const MPI_Status* status, const MPI_Datatype datatype, const int expected_num_elems)
+template<ArithmeticType T, int32_t DIM, int32_t N>
+std::vector<PartitionInfo>
+CompressionVariableMultiData<T, DIM, N>::GatherPartitionInfo()
 {
-    int elem_count_{0};
-    const int rv_check_write = MPI_Get_count(status, datatype, &elem_count_);
-    MPICheckError(rv_check_write);
-    if (elem_count_ != expected_num_elems)
-    {
-        cmc_debug_msg("The expeceted number of bytes could not be written to the file.");
-        MPICheckError(MPI_ERR_COUNT);
-    }
+    /* Number of overall encdoing steps */
+    const int num_global_encoding_steps = this->levelwise_encoded_data_.size() + (this->HasIntraElementCompression() ? 1 : 0);
+    cmc_assert(static_cast<size_t>(num_global_encoding_steps) == this->level_partitioning_info_.size());
+
+    /* Compute the global partition table */
+    const std::vector<PartitionInfo> global_partition_table = 
+        cmc::par::GatherPartitionInfo(this->level_partitioning_info_,
+                                      this->comm_,
+                                      this->comm_size_);
+
+    /* Number of element levels */
+    const int num_levels = this->coarsening_indications_.size();
+
+    /* Compute the global number of elements per level */
+    std::vector<uint64_t> global_elems_per_level = GetGlobalNumberOfElemsPerLevel(global_partition_table, num_global_encoding_steps, 
+                                                                                  num_levels, this->comm_size_);
+
+    /* Store the number of global elements per level */
+    this->num_elements_per_level_ = std::move(global_elems_per_level);
+
+    return global_partition_table;
 }
 
 template<ArithmeticType T, int32_t DIM, int32_t N>
-requires Dimension<DIM>
 void
 CompressionVariableMultiData<T, DIM, N>::WriteCompressedData(const std::string& file_name)
 {
-    /* Generate the output streams for writing the data to disk */
-    this->GenerateOuputStreams();
+    if (not this->is_already_compressed_)
+    {
+        cmc_err_msg("The data needs to be compressed first, before writing it to disk!");
+    }
+    
+    /* Exchange the global level-wise partition tables */
+    const std::vector<PartitionInfo> global_partition_info = this->GatherPartitionInfo();
 
-    cmc_assert(not this->output_streams_.empty());
+    /* Compute the expected global file size */
+    this->global_compressed_byte_count_ = this->ComputeGlobalFileSize(global_partition_info);
 
     /* Check if the output file exists, if so, we delete it, since the preallcoation fails if the file already exists */
     const std::filesystem::path output_file_path(file_name);
@@ -1485,10 +1267,13 @@ CompressionVariableMultiData<T, DIM, N>::WriteCompressedData(const std::string& 
     MPICheckError(rv_file_view);
     
     /* Pre-Allocate global file storage */
-    const uint64_t preallocation_size = this->global_compressed_byte_count_ + (sizeof(uint64_t) - (this->global_compressed_byte_count_ % sizeof(uint64_t)));
+    const uint64_t preallocation_size = this->global_compressed_byte_count_ + (this->global_compressed_byte_count_ % sizeof(uint64_t) != 0 ? (sizeof(uint64_t) - (this->global_compressed_byte_count_ % sizeof(uint64_t))) : 0);
     const int rv_file_prealloc = MPI_File_preallocate(fhandle, preallocation_size);
     MPICheckError(rv_file_prealloc);
     cmc_debug_msg("The file has been pre-allocated.");
+
+    /* Generate the output streams for writing the data to disk */
+    this->GenerateOuputStreams(global_partition_info);
 
     /* Allocate a MPI status object */
     MPI_Status status;
