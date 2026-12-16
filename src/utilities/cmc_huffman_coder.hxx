@@ -321,7 +321,10 @@ void HuffmanTree<T>::ConstructTree(const std::vector<EntropySymbol<T>>& symbols_
     }
 
     /* Store the root of the tree */
-    root_ = nodes.top();
+    if (not nodes.empty())
+    {
+        root_ = nodes.top();
+    }
 }
 
 template<typename T>
