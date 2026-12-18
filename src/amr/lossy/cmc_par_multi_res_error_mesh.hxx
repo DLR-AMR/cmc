@@ -15,6 +15,12 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <bit>
+#include <numeric>
+#include <array>
+#include <tuple>
+#include <algorithm>
+#include <cmath>
 
 namespace cmc::par::lossy::multi_res
 {
@@ -25,7 +31,7 @@ using bfloat16_t = uint16_t;
 
 constexpr bfloat16_t kBfloat16Zero{0x0000};
 
-inline const MPI_Datatype MPI_CMC_BFLOAT16_T = MPI_UINT16_T;
+inline const MPI_Datatype CMC_MPI_BFLOAT16_T = MPI_UINT16_T;
 
 constexpr inline float
 GetFloat(const bfloat16_t bfloat_value)
@@ -81,16 +87,16 @@ private:
 
     int num_global_trees_{0};
 
-    MPI_Win window_uniform_permitted_abs_errors_;
+    MPI_Win window_uniform_permitted_abs_errors_{MPI_WIN_NULL};
     bfloat16_t* uniform_permitted_abs_errors_{nullptr};
 
-    MPI_Win window_tree_elem_offsets_;
+    MPI_Win window_tree_elem_offsets_{MPI_WIN_NULL};
     uint64_t* tree_elem_offsets_{nullptr};
 
-    MPI_Win window_uniform_tree_levels_;
+    MPI_Win window_uniform_tree_levels_{MPI_WIN_NULL};
     uint8_t* uniform_tree_levels_{nullptr};
 
-    uint64_t encoded_error_mesh_size_;
+    uint64_t encoded_error_mesh_size_{0};
     std::vector<uint64_t> error_mesh_encoding_; //Only the root rank in comm_ hold the serialization
 };
 
@@ -112,6 +118,7 @@ ErrorMesh::ErrorMesh(t8_forest_t init_mesh, const std::vector<ErrorDomain>& erro
     this->CreateErrorMesh(init_mesh, error_domains, init_data, num_data_per_elem);
 }
 
+inline 
 ErrorMesh::ErrorMesh(t8_forest_t root_level_mesh, const uint64_t* encoded_error_mesh, const MPI_Comm shm_comm, const int shm_rank, const int shm_size)
 : shm_comm_{shm_comm}, shm_rank_{shm_rank}, shm_size_{shm_size}
 {
@@ -130,7 +137,7 @@ ErrorMesh::GetPermittedAbsError(const t8_scheme_c* scheme, const int global_tree
     const int uniform_tree_level = this->uniform_tree_levels_[global_tree_id];
 
     /* Get the linear id of this element in the uniform refinement of this tree */
-    const int lin_idx = scheme->element_get_linear_id(tree_class, element, uniform_tree_level);
+    const t8_linearidx_t lin_idx = scheme->element_get_linear_id(tree_class, element, uniform_tree_level);
 
     /* Compute the accessor for the permitted absolute errors */
     const uint64_t error_offset = prior_tree_offset + lin_idx;
@@ -242,7 +249,7 @@ IsCoarseningErrorsProgressing(const t8_gloidx_t previous_num_elems, const t8_glo
     return (previous_num_elems > current_num_elems && current_num_elems > num_global_trees_coarse_error_mesh);
 }
 
-std::vector<uint8_t>
+inline std::vector<uint8_t>
 GatherMaximumRefinementLevelsPerTree(t8_forest_t mesh)
 {
     /* Get the communicator of the mesh */
@@ -670,10 +677,11 @@ ErrorMesh::GetCoarseErrors(t8_forest_t base_mesh, const std::vector<ErrorDomain>
     while (IsCoarseningErrorsProgressing(previous_num_elements, num_global_elems_coarse_error_mesh, num_global_trees_coarse_error_mesh))
     {
         previous_num_elements = num_global_elems_coarse_error_mesh;
+        const t8_locidx_t num_local_elems = t8_forest_get_local_num_leaf_elements(mesh);
 
         CoarseningErrors adapt_data;
         adapt_data.current_permitted_errors = std::move(permitted_abs_errors);
-        adapt_data.coarse_permitted_errors.reserve(num_global_elems_coarse_error_mesh);
+        adapt_data.coarse_permitted_errors.reserve(num_local_elems);
         
         /* Coarsen the permitted errors if possible */
         t8_forest_t coarsened_error_mesh = t8_forest_new_adapt(mesh, CollectCoarseErrors<T>, 0, 0, &adapt_data);
@@ -742,7 +750,6 @@ CoarsenAll(t8_forest_t forest,
         return cmc::t8::kLeaveElementUnchanged;
     }
 }
-
 
 inline std::pair<std::vector<uint64_t>, std::vector<std::vector<uint64_t>>>
 AdjustLevelMeshEncodings(const std::vector<uint64_t>& num_local_elems_per_level, const std::vector<cmc::bits::vector>& level_indications, const MPI_Comm comm, const int comm_rank, const int comm_size)
@@ -888,9 +895,6 @@ CollectMeshEncodingOnTheRootRank(const std::vector<uint64_t>& num_local_elems_pe
 
             /* Copy the root-local part into the global mesh encoding */
             std::copy_n(offseted_level_mesh_encodings[lvl_idx].begin(), offseted_level_mesh_encodings[lvl_idx].size(), std::back_inserter(global_mesh_encoding));
-
-            cmc_assert(not global_mesh_encoding.empty());
-            if (global_mesh_encoding.empty()) [[unlikely]] {global_mesh_encoding.push_back(uint64_t{0});}
             
             /* Update the offset by the root local elements */
             current_elem_offset += num_local_elems_per_level[lvl_idx];
@@ -937,7 +941,6 @@ CollectMeshEncodingOnTheRootRank(const std::vector<uint64_t>& num_local_elems_pe
 
     return std::make_pair(std::vector<uint64_t>(), std::move(elems_per_level));
 }
-
 
 inline std::tuple<t8_forest_t, std::vector<uint64_t>, std::vector<uint64_t>, int>
 SerializeErrorMeshOnTheRootRank(t8_forest_t mesh, const MPI_Comm comm, const int comm_rank, const int comm_size)
@@ -994,7 +997,6 @@ SerializeErrorMeshOnTheRootRank(t8_forest_t mesh, const MPI_Comm comm, const int
     return std::make_tuple(coarse_mesh, std::move(mesh_encdoing), std::move(global_elements_per_level), adaptation_step_count);
 }
 
-
 inline t8_locidx_t
 RefineErrorMesh(t8_forest_t forest,
                 [[maybe_unused]]t8_forest_t forest_from,
@@ -1019,6 +1021,7 @@ RefineErrorMesh(t8_forest_t forest,
     }
 }
 
+inline 
 t8_forest_t
 ErrorMesh::ReconstructCoarseMesh(t8_forest_t root_level_mesh, const std::vector<uint64_t>& global_elems_per_level, cmc::bits::vector_view encoded_mesh_view)
 {
@@ -1059,14 +1062,36 @@ ErrorMesh::ReconstructCoarseMesh(t8_forest_t root_level_mesh, const std::vector<
     return mesh;
 }
 
-void
+inline void
+SynchronizeSharedWindows(std::initializer_list<MPI_Win> windows, const MPI_Comm shm_comm)
+{
+    /* Synchronize the local stores */
+    for (MPI_Win win : windows)
+    {
+        const int rv_sync = MPI_Win_sync(win);
+        MPICheckError(rv_sync);
+    }
+
+    /* Wait until all writes have concluded*/
+    const int rv_barrier = MPI_Barrier(shm_comm);
+    MPICheckError(rv_barrier);
+
+    /* Avail the other's stores */
+    for (MPI_Win win : windows)
+    {
+        const int rv_sync = MPI_Win_sync(win);
+        MPICheckError(rv_sync);
+    }
+}
+
+inline void
 ErrorMesh::GatherTreeElementsOffsetAndErrors(t8_forest_t mesh, const uint64_t* permitted_abs_error_ptr)
 {
     /** Allocate and determine the global tree offsets **/
     const uint64_t num_coarse_error_mesh_elems = t8_forest_get_local_num_leaf_elements(mesh); 
     const uint64_t num_global_coarse_mesh_elems = t8_forest_get_global_num_leaf_elements(mesh);
 
-    std::vector<uint32_t> num_elem_copies(num_coarse_error_mesh_elems, 0);
+    std::vector<uint64_t> num_elem_copies(num_coarse_error_mesh_elems, 0);
 
     std::vector<uint64_t> global_tree_offsets(this->num_global_trees_, 0);
 
@@ -1099,10 +1124,10 @@ ErrorMesh::GatherTreeElementsOffsetAndErrors(t8_forest_t mesh, const uint64_t* p
             const t8_element_t* element = t8_forest_get_leaf_element_in_tree (mesh, tree_idx, elem_idx);
 
             /* Count the leaf element that will be inserted within the uniform refinement */
-            const int num_leaves = scheme->element_count_leaves(tree_class, element, uniform_level);
+            const t8_gloidx_t num_leaves = scheme->element_count_leaves(tree_class, element, uniform_level);
 
             /* Store the amount of copies that needs to be inserted */
-            num_elem_copies[local_offset] = static_cast<uint32_t>(num_leaves);
+            num_elem_copies[local_offset] = num_leaves;
 
             /* Count the inserted elements */
             num_uniform_elems += num_leaves;
@@ -1131,26 +1156,30 @@ ErrorMesh::GatherTreeElementsOffsetAndErrors(t8_forest_t mesh, const uint64_t* p
 
     /* Exchange the process local element lengths */
     std::vector<int> num_proc_local_elems(this->comm_size_, 0);
+    if (num_coarse_error_mesh_elems > std::numeric_limits<int>::max()) [[unlikely]] {cmc_err_msg("Error Mesh is too large!");}
     const int num_local_elems = num_coarse_error_mesh_elems;
     const int rv_allgather_lengths = MPI_Allgather(&num_local_elems, 1, MPI_INT, num_proc_local_elems.data(), 1, MPI_INT, this->comm_);
     MPICheckError(rv_allgather_lengths);
 
-    cmc_assert(static_cast<uint64_t>(std::reduce(num_proc_local_elems.begin(), num_proc_local_elems.end())) == num_global_coarse_mesh_elems);
+    cmc_assert(static_cast<uint64_t>(std::reduce(num_proc_local_elems.begin(), num_proc_local_elems.end(), uint64_t{0})) == num_global_coarse_mesh_elems);
 
     /* Exchange the amount of copies globally */
-    std::vector<uint32_t> num_global_elem_copies(num_global_coarse_mesh_elems, 0);
+    std::vector<uint64_t> num_global_elem_copies(num_global_coarse_mesh_elems, 0);
 
     std::vector<int> gather_v_displ;
     gather_v_displ.reserve(this->comm_size_);
     int displ_offset{0};
+    uint64_t check_displ_offset{0};
     for (int idx{0}; idx < this->comm_size_; ++idx)
     {
         gather_v_displ.push_back(displ_offset);
         displ_offset += num_proc_local_elems[idx];
+        check_displ_offset += num_proc_local_elems[idx];
+        if (check_displ_offset > std::numeric_limits<int>::max()) [[unlikely]] {cmc_err_msg("Error Mesh is too large!");}
     }
 
     /* Exchange the amount of copies per element */
-    const int rv_allgatherv = MPI_Allgatherv(num_elem_copies.data(), num_local_elems, MPI_UINT32_T, num_global_elem_copies.data(), num_proc_local_elems.data(), gather_v_displ.data(), MPI_UINT32_T, this->comm_);
+    const int rv_allgatherv = MPI_Allgatherv(num_elem_copies.data(), num_coarse_error_mesh_elems, MPI_UINT64_T, num_global_elem_copies.data(), num_proc_local_elems.data(), gather_v_displ.data(), MPI_UINT64_T, this->comm_);
     MPICheckError(rv_allgatherv);
 
     /* Compute the intervals for the ranks in shm_comm to process the levels */
@@ -1175,7 +1204,7 @@ ErrorMesh::GatherTreeElementsOffsetAndErrors(t8_forest_t mesh, const uint64_t* p
     const uint64_t error_mask{0x000000000000FFFF};
 
     /* Compute the starting position within the shared memory region to insert the copies of the element's permitted absolute errors */
-    uint32_t start_err_offset = std::reduce(num_global_elem_copies.data(), num_global_elem_copies.data() + val_start_offset * 4, uint32_t{0});
+    uint64_t start_err_offset = std::reduce(num_global_elem_copies.data(), num_global_elem_copies.data() + val_start_offset * 4, uint64_t{0});
     for (uint64_t val_id{val_start_offset}; val_id < val_end_offset; ++val_id)
     {
         const uint64_t current_val = cmc::bits::ConvertBigEndianToNativeEndianness<uint64_t>(*(permitted_abs_error_ptr + val_id));
@@ -1189,19 +1218,19 @@ ErrorMesh::GatherTreeElementsOffsetAndErrors(t8_forest_t mesh, const uint64_t* p
         };
 
         /* Insert the copies of the permitted errors */
-        const uint32_t num_copies_1 = num_global_elem_copies[elem_idx];
+        const uint64_t num_copies_1 = num_global_elem_copies[elem_idx];
         std::fill_n(this->uniform_permitted_abs_errors_ + start_err_offset, num_copies_1, errors[0]);
         start_err_offset += num_copies_1;
 
-        const uint32_t num_copies_2 = num_global_elem_copies[elem_idx + 1];
+        const uint64_t num_copies_2 = num_global_elem_copies[elem_idx + 1];
         std::fill_n(this->uniform_permitted_abs_errors_ + start_err_offset, num_copies_2, errors[1]);
         start_err_offset += num_copies_2;
 
-        const uint32_t num_copies_3 = num_global_elem_copies[elem_idx + 2];
+        const uint64_t num_copies_3 = num_global_elem_copies[elem_idx + 2];
         std::fill_n(this->uniform_permitted_abs_errors_ + start_err_offset, num_copies_3, errors[2]);
         start_err_offset += num_copies_3;
 
-        const uint32_t num_copies_4 = num_global_elem_copies[elem_idx + 3];
+        const uint64_t num_copies_4 = num_global_elem_copies[elem_idx + 3];
         std::fill_n(this->uniform_permitted_abs_errors_ + start_err_offset, num_copies_4, errors[3]);
         start_err_offset += num_copies_4;
 
@@ -1212,7 +1241,7 @@ ErrorMesh::GatherTreeElementsOffsetAndErrors(t8_forest_t mesh, const uint64_t* p
     /* The last rank needs to put the permitted errors from the potential incomplete value into the shared memory region */
     if (this->shm_rank_ == this->shm_size_ - 1)
     {
-        uint32_t end_err_offset = std::reduce(num_global_elem_copies.data(), num_global_elem_copies.data() + num_abs_error_vals * 4, uint32_t{0});
+        uint64_t end_err_offset = std::reduce(num_global_elem_copies.data(), num_global_elem_copies.data() + num_abs_error_vals * 4, uint64_t{0});
 
         const int num_errs_incomplete_val = num_global_coarse_mesh_elems % 4;
         if (num_errs_incomplete_val != 0) [[likely]]
@@ -1222,7 +1251,7 @@ ErrorMesh::GatherTreeElementsOffsetAndErrors(t8_forest_t mesh, const uint64_t* p
             int shift{48};
             for (int err_idx{0}; err_idx < num_errs_incomplete_val; ++err_idx)
             {
-                const uint32_t num_copies_iv = num_global_elem_copies[num_abs_error_vals * 4 + err_idx];
+                const uint64_t num_copies_iv = num_global_elem_copies[num_abs_error_vals * 4 + err_idx];
                 const bfloat16_t err_val = cmc::bits::ConvertBigEndianToNativeEndianness<bfloat16_t>(static_cast<bfloat16_t>((current_val_iv >> shift) & error_mask));
 
                 std::fill_n(this->uniform_permitted_abs_errors_ + end_err_offset, num_copies_iv, err_val);
@@ -1233,11 +1262,48 @@ ErrorMesh::GatherTreeElementsOffsetAndErrors(t8_forest_t mesh, const uint64_t* p
     }
 
     /* Now, the tree offsets and the uniform permitted absolute errors are copied to the shared memory region */
-    const int rv_shm_barr = MPI_Barrier(this->shm_comm_);
-    MPICheckError(rv_shm_barr);
+    SynchronizeSharedWindows({this->window_tree_elem_offsets_, this->window_uniform_permitted_abs_errors_}, this->shm_comm_);
 }
 
-void
+template <typename T>
+T*
+AllocateNodeSharedArray(const uint64_t num_elems, const MPI_Comm shm_comm, const int shm_rank, MPI_Win& win)
+{
+    constexpr int kShmRootRank = 0;
+
+    /* The allocations is performed from the root rank of the shared communicator */
+    const MPI_Aint local_num_bytes = (shm_rank == kShmRootRank ? static_cast<MPI_Aint>(num_elems * sizeof(T)) : 0);
+    T* local_ptr{nullptr};
+    const int rv_alloc_shared = MPI_Win_allocate_shared(local_num_bytes, sizeof(T), MPI_INFO_NULL, shm_comm, &local_ptr, &win);
+    MPICheckError(rv_alloc_shared);
+
+    /* Query the start of the shared memory array */
+    MPI_Aint root_segment_bytes{0};
+    int root_disp_unit{0};
+    T* shared_ptr{nullptr};
+    const int rv_query_base_ptr = MPI_Win_shared_query(win, kShmRootRank, &root_segment_bytes, &root_disp_unit, &shared_ptr);
+    MPICheckError(rv_query_base_ptr);
+    cmc_assert(static_cast<uint64_t>(root_segment_bytes) >= num_elems * sizeof(T));
+
+    /* Passive-target epoch for the window's lifetime which is required for MPI_Win_sync */
+    const int rv_lock = MPI_Win_lock_all(MPI_MODE_NOCHECK, win);
+    MPICheckError(rv_lock);
+
+    return shared_ptr;
+}
+
+inline void
+FreeNodeSharedArray(MPI_Win& win)
+{
+    /* Unlock the window */
+    const int rv_win_unlock = MPI_Win_unlock_all(win);
+    MPICheckError(rv_win_unlock);
+    /* Free the window */
+    const int rv_win_free = MPI_Win_free(&win);
+    MPICheckError(rv_win_free);
+}
+
+inline void
 ErrorMesh::ReconstructErrorMesh(t8_forest_t root_level_mesh, const uint64_t* encoded_error_mesh_start_ptr)
 {
     /* Reference the root level mesh, since we do not own it */
@@ -1280,32 +1346,13 @@ ErrorMesh::ReconstructErrorMesh(t8_forest_t root_level_mesh, const uint64_t* enc
     cmc_assert(num_mesh_encoding_bytes % sizeof(uint64_t) == 0);
 
     /* Allocate the window for the permitted absolute errors */
-    const uint64_t shared_win_proc_byte_length_permitted_abs_err = (this->shm_rank_ != kShmCommRootRank ? 0 : num_global_elems * sizeof(bfloat16_t));
-    /* Create a shared memory window for the permitted absolute errors */
-    bfloat16_t* shm_mem{nullptr};
-    const int rv_win_alloc = MPI_Win_allocate_shared(static_cast<MPI_Aint>(shared_win_proc_byte_length_permitted_abs_err), sizeof(bfloat16_t), MPI_INFO_NULL, this->shm_comm_, &shm_mem, &(this->window_uniform_permitted_abs_errors_));
-    MPICheckError(rv_win_alloc);
-    /* Global start_ptr to the shared window data */
-    bfloat16_t* shared_permitted_abs_error_ptr = (this->shm_rank_ != kShmCommRootRank ? shm_mem - num_global_elems : shm_mem);
-    this->uniform_permitted_abs_errors_ = shared_permitted_abs_error_ptr;
+    this->uniform_permitted_abs_errors_ = AllocateNodeSharedArray<bfloat16_t>(num_global_elems, this->shm_comm_, this->shm_rank_, this->window_uniform_permitted_abs_errors_);
 
     /* Create a shared window for the tree element offsets */
-    const uint64_t shared_win_proc_byte_length_tree_elem_count = (this->shm_rank_ != kShmCommRootRank ? 0 : (num_global_trees + 1) * sizeof(uint64_t));
-    uint64_t* shm_mem_tree_elem_count{nullptr};
-    const int rv_win_alloc_tree_elem_count = MPI_Win_allocate_shared(static_cast<MPI_Aint>(shared_win_proc_byte_length_tree_elem_count), sizeof(uint64_t), MPI_INFO_NULL, this->shm_comm_, &shm_mem_tree_elem_count, &(this->window_tree_elem_offsets_));
-    MPICheckError(rv_win_alloc_tree_elem_count);
-    /* Global start_ptr to the shared window data */
-    uint64_t* shared_permitted_tree_counts_ptr = (this->shm_rank_ != kShmCommRootRank ? shm_mem_tree_elem_count - (num_global_trees + 1) : shm_mem_tree_elem_count);
-    this->tree_elem_offsets_ = shared_permitted_tree_counts_ptr;
+    this->tree_elem_offsets_ = AllocateNodeSharedArray<uint64_t>((num_global_trees + 1), this->shm_comm_, this->shm_rank_, this->window_tree_elem_offsets_);
 
     /* Allocate the shared memory window for the uniform tree levels */
-    const uint64_t shared_win_proc_byte_length_tree_levels = (this->shm_rank_ != kShmCommRootRank ? 0 : num_global_trees * sizeof(uint8_t));
-    uint8_t* shm_mem_tree_levels{nullptr};
-    const int rv_win_alloc_tree_levels = MPI_Win_allocate_shared(static_cast<MPI_Aint>(shared_win_proc_byte_length_tree_levels), sizeof(uint8_t), MPI_INFO_NULL, this->shm_comm_, &shm_mem_tree_levels, &(this->window_uniform_tree_levels_));
-    MPICheckError(rv_win_alloc_tree_levels);
-    /* Global start_ptr to the shared window data */
-    uint8_t* shared_permitted_tree_levels_ptr = (this->shm_rank_ != kShmCommRootRank ? shm_mem_tree_levels - num_global_trees : shm_mem_tree_levels);
-    this->uniform_tree_levels_ = shared_permitted_tree_levels_ptr;
+    this->uniform_tree_levels_ = AllocateNodeSharedArray<uint8_t>(num_global_trees, this->shm_comm_, this->shm_rank_, this->window_uniform_tree_levels_);
 
     /* Compute the intervals for the ranks in shm_comm to process the levels */
     const uint64_t num_values_tree_levels = num_global_trees / 8; //There are eight levels within one value
@@ -1329,21 +1376,21 @@ ErrorMesh::ReconstructErrorMesh(t8_forest_t root_level_mesh, const uint64_t* enc
         const uint64_t val = cmc::bits::ConvertBigEndianToNativeEndianness<uint64_t>(*(encoded_error_mesh_start_ptr + offset));
 
         /* Extract the eight encoded tree levels */
-        shared_permitted_tree_levels_ptr[tree_offset] = static_cast<uint8_t>((val >> 56));
+        this->uniform_tree_levels_[tree_offset] = static_cast<uint8_t>((val >> 56));
         ++tree_offset;
-        shared_permitted_tree_levels_ptr[tree_offset] = static_cast<uint8_t>((val >> 48) & tree_lvl_mask);
+        this->uniform_tree_levels_[tree_offset] = static_cast<uint8_t>((val >> 48) & tree_lvl_mask);
         ++tree_offset;
-        shared_permitted_tree_levels_ptr[tree_offset] = static_cast<uint8_t>((val >> 40) & tree_lvl_mask);
+        this->uniform_tree_levels_[tree_offset] = static_cast<uint8_t>((val >> 40) & tree_lvl_mask);
         ++tree_offset;
-        shared_permitted_tree_levels_ptr[tree_offset] = static_cast<uint8_t>((val >> 32) & tree_lvl_mask);
+        this->uniform_tree_levels_[tree_offset] = static_cast<uint8_t>((val >> 32) & tree_lvl_mask);
         ++tree_offset;
-        shared_permitted_tree_levels_ptr[tree_offset] = static_cast<uint8_t>((val >> 24) & tree_lvl_mask);
+        this->uniform_tree_levels_[tree_offset] = static_cast<uint8_t>((val >> 24) & tree_lvl_mask);
         ++tree_offset;
-        shared_permitted_tree_levels_ptr[tree_offset] = static_cast<uint8_t>((val >> 16) & tree_lvl_mask);
+        this->uniform_tree_levels_[tree_offset] = static_cast<uint8_t>((val >> 16) & tree_lvl_mask);
         ++tree_offset;
-        shared_permitted_tree_levels_ptr[tree_offset] = static_cast<uint8_t>((val >> 8) & tree_lvl_mask);
+        this->uniform_tree_levels_[tree_offset] = static_cast<uint8_t>((val >> 8) & tree_lvl_mask);
         ++tree_offset;
-        shared_permitted_tree_levels_ptr[tree_offset] = static_cast<uint8_t>(val & tree_lvl_mask);
+        this->uniform_tree_levels_[tree_offset] = static_cast<uint8_t>(val & tree_lvl_mask);
         ++tree_offset;
 
         /* Update the value accessor */
@@ -1362,12 +1409,15 @@ ErrorMesh::ReconstructErrorMesh(t8_forest_t root_level_mesh, const uint64_t* enc
             int shift{56};
             for (int lvl_idx{0}; lvl_idx < num_levels_incomplete_val; ++lvl_idx)
             {
-                shared_permitted_tree_levels_ptr[tree_offset] =  static_cast<uint8_t>((val >> shift) & tree_lvl_mask);
+                this->uniform_tree_levels_[tree_offset] =  static_cast<uint8_t>((val >> shift) & tree_lvl_mask);
                 ++tree_offset;
                 shift -= 8;
             }
         }
     }
+
+    /* wait until all tree levels have bee written */
+    SynchronizeSharedWindows({this->window_uniform_tree_levels_}, shm_comm_);
 
     /* Reset the offset such that each ranks starts with the next encdoing section */
     const int mesh_encoding_offset = 4 + num_values_tree_levels + (num_global_trees % 8 != 0 ? 1 : 0);
@@ -1487,7 +1537,7 @@ ErrorMesh::CreateErrorMesh(t8_forest_t init_mesh, const std::vector<ErrorDomain>
     /* We iterate through the mesh and insert the necessary errors */
     const int num_current_local_trees = t8_forest_get_num_local_trees(mesh);
 
-    uint64_t proc_offset{0};
+    uint64_t proc_count{0};
     for (int tree_idx{0}, local_offset{0}; tree_idx < num_current_local_trees; ++tree_idx)
     {   
         /* Get the global tree id */
@@ -1524,7 +1574,7 @@ ErrorMesh::CreateErrorMesh(t8_forest_t init_mesh, const std::vector<ErrorDomain>
 
         /* Store the number of elements on the uniform level */
         global_tree_offsets[gtree_id] = num_uniform_elems;
-        proc_offset += num_uniform_elems;
+        proc_count += num_uniform_elems;
     }
 
     /* Exchange the global tree_offsets */
@@ -1534,7 +1584,7 @@ ErrorMesh::CreateErrorMesh(t8_forest_t init_mesh, const std::vector<ErrorDomain>
 
     /* Perform an exclusive scan to determine the global offsets for the contiguous permitted abs error sequences */
     uint64_t global_proc_offset{0};
-    const int rv_exscan_proc_offset = MPI_Exscan(&proc_offset, &global_proc_offset, 1, MPI_UINT64_T, MPI_SUM, comm);
+    const int rv_exscan_proc_offset = MPI_Exscan(&proc_count, &global_proc_offset, 1, MPI_UINT64_T, MPI_SUM, comm);
     MPICheckError(rv_exscan_proc_offset);
     
     /* Since the value for the root rank is theoretically undefined after the exclusive scan, we explicitly set it again */
@@ -1559,105 +1609,104 @@ ErrorMesh::CreateErrorMesh(t8_forest_t init_mesh, const std::vector<ErrorDomain>
     }
 
     /** ALlocate shared memory windows for all neccessary information regarding the error retrieval */
-    /* We allocate the window from the shared comm root rank */
-    const uint64_t shared_win_proc_byte_length_permitted_abs_err = (shm_rank != kShmCommRootRank ? 0 : num_global_elems * sizeof(bfloat16_t));
     /* Create a shared memory window for the permitted absolute errors */
-    bfloat16_t* shm_mem{nullptr};
-    const int rv_win_alloc = MPI_Win_allocate_shared(static_cast<MPI_Aint>(shared_win_proc_byte_length_permitted_abs_err), sizeof(bfloat16_t), MPI_INFO_NULL, shm_comm, &shm_mem, &(this->window_uniform_permitted_abs_errors_));
-    MPICheckError(rv_win_alloc);
-    /* Global start_ptr to the shared window data */
-    bfloat16_t* shared_permitted_abs_error_ptr = (shm_rank != kShmCommRootRank ? shm_mem - num_global_elems : shm_mem);
-    this->uniform_permitted_abs_errors_ = shared_permitted_abs_error_ptr;
+    this->uniform_permitted_abs_errors_ = AllocateNodeSharedArray<bfloat16_t>(num_global_elems, this->shm_comm_, this->shm_rank_, this->window_uniform_permitted_abs_errors_);
 
     /* Create a shared window for the tree element counts */
-    const uint64_t shared_win_proc_byte_length_tree_elem_count = (shm_rank != kShmCommRootRank ? 0 : (num_global_trees + 1) * sizeof(uint64_t));
-    uint64_t* shm_mem_tree_elem_count{nullptr};
-    const int rv_win_alloc_tree_elem_count = MPI_Win_allocate_shared(static_cast<MPI_Aint>(shared_win_proc_byte_length_tree_elem_count), sizeof(uint64_t), MPI_INFO_NULL, shm_comm, &shm_mem_tree_elem_count, &(this->window_tree_elem_offsets_));
-    MPICheckError(rv_win_alloc_tree_elem_count);
-    /* Global start_ptr to the shared window data */
-    uint64_t* shared_permitted_tree_counts_ptr = (shm_rank != kShmCommRootRank ? shm_mem_tree_elem_count - (num_global_trees + 1) : shm_mem_tree_elem_count);
-    this->tree_elem_offsets_ = shared_permitted_tree_counts_ptr;
+    this->tree_elem_offsets_ = AllocateNodeSharedArray<uint64_t>((num_global_trees + 1), this->shm_comm_, this->shm_rank_, this->window_tree_elem_offsets_);
 
     /* Create a shared window for the uniform refinement levels */
-    const uint64_t shared_win_proc_byte_length_tree_levels = (shm_rank != kShmCommRootRank ? 0 : num_global_trees * sizeof(uint8_t));
-    uint8_t* shm_mem_tree_levels{nullptr};
-    const int rv_win_alloc_tree_levels = MPI_Win_allocate_shared(static_cast<MPI_Aint>(shared_win_proc_byte_length_tree_levels), sizeof(uint8_t), MPI_INFO_NULL, shm_comm, &shm_mem_tree_levels, &(this->window_uniform_tree_levels_));
-    MPICheckError(rv_win_alloc_tree_levels);
-    /* Global start_ptr to the shared window data */
-    uint8_t* shared_permitted_tree_levels_ptr = (shm_rank != kShmCommRootRank ? shm_mem_tree_levels - num_global_trees : shm_mem_tree_levels);
-    this->uniform_tree_levels_ = shared_permitted_tree_levels_ptr;
+    this->uniform_tree_levels_ = AllocateNodeSharedArray<uint8_t>(num_global_trees, this->shm_comm_, this->shm_rank_, this->window_uniform_tree_levels_);
     /** End of shared memory allocations */
     
-    /* Declare a vector for the messages to be sent via the inter-communciator */
-    std::vector<SharedMemMessages> inter_msgs;
+    /* We will exchange to rank ids of the shm comm, such that each rank learns it corresponding shm com root rank */
+    int node_id = root_shm_comm_rank;
+    const int rv_bcast_node_id = MPI_Bcast(&node_id, 1, MPI_INT, kShmCommRootRank, this->shm_comm_);
+    MPICheckError(rv_bcast_node_id);
 
-    /* Gather the shared data from the intra-communicators on the corresponding root rank */
-    if (shm_rank != kShmCommRootRank)
+    /* All ranks exchange node_id, global offset and local count */
+    const std::array<uint64_t, 3> local_info{static_cast<uint64_t>(node_id), global_proc_offset, proc_count};
+
+    /* Allocate the allgather operation */
+    std::vector<uint64_t> all_ranks_info(3 * static_cast<size_t>(this->comm_size_));
+    const int rv_infoex_all = MPI_Allgather(local_info.data(), 3, MPI_UINT64_T, all_ranks_info.data(), 3, MPI_UINT64_T, this->comm_);
+    MPICheckError(rv_infoex_all);
+
+    /* Each rank writes it's local partz directly into the node shared memory array */
+    std::copy_n(recursively_refined_errors.data(), proc_count, this->uniform_permitted_abs_errors_ + global_proc_offset);
+
+    /* We synchronize the window, such the shm root rank has all the data available */
+    SynchronizeSharedWindows({this->window_uniform_permitted_abs_errors_}, this->shm_comm_);
+
+    /* The root ranks of the shared memory communicarors exchange the their node-local data */
+    if (kParticipateInInterCommunication && root_shm_comm_size > 1)
     {
-        if (global_proc_offset > std::numeric_limits<int>::max())
+        std::vector<std::vector<int>> block_lens(root_shm_comm_size);
+        std::vector<std::vector<MPI_Aint>> block_displs(root_shm_comm_size);
+
+        /* Collect all block lengths and displacements */
+        for (int rank_idx{0}; rank_idx < comm_size; ++rank_idx)
         {
-            cmc_err_msg("The error mesh is too large to be communicated in the implemented fashion.");
-        }
-        
-        /* Set the global offset as a tag */
-        const int kSendOffsetAsTag = static_cast<int>(global_proc_offset);
+            const uint64_t node_idx = all_ranks_info[3 * rank_idx];
+            const uint64_t offset = all_ranks_info[3 * rank_idx + 1];
+            const uint64_t count = all_ranks_info[3 * rank_idx + 2];
+            if (count == 0)
+            {
+                continue;
+            }
+            if (count > static_cast<uint64_t>(std::numeric_limits<int>::max()))
+            {
+                /* The hindexed MPI type limits the per-rank block length of type int */
+                cmc_err_msg("Per-rank error block exceeds INT_MAX elements.");
+            }
 
-        /* In this case, the process sends the data to the root rank of the intra-communicator */
-        const int rv_send_shm = MPI_Send(recursively_refined_errors.data(), proc_offset, MPI_CMC_BFLOAT16_T, kShmCommRootRank, kSendOffsetAsTag, shm_comm);
-        MPICheckError(rv_send_shm);
-    } else
-    {
-        inter_msgs.reserve(shm_size);
-
-        /* In case we are the root rank, we collect the data from the intra-communicator */
-        const int num_messages = shm_size - 1;
-
-        /* Receive all messages from the intra-communicator */
-        for (int msg_idx{0}; msg_idx < num_messages; ++msg_idx)
-        {
-            MPI_Status probe_status;
-
-            /* Probe for a message */
-            const int rv_probe_msg = MPI_Probe(MPI_ANY_SOURCE, MPI_ANY_TAG, shm_comm, &probe_status);
-            MPICheckError(rv_probe_msg);
-
-            /* Get the sending rank from the shared commnicator and the tag */
-            const int source_rank = probe_status.MPI_SOURCE;
-            const int msg_tag = probe_status.MPI_TAG;
-
-            /* Get the count */
-            int num_elements{0};
-            const int rv_count = MPI_Get_count(&probe_status, MPI_CMC_BFLOAT16_T, &num_elements);
-            MPICheckError(rv_count);
-
-            /* Allocate the vector */
-            inter_msgs.emplace_back();
-            inter_msgs.back().permitted_errors = std::vector<bfloat16_t>(num_elements);
-            inter_msgs.back().tag = msg_tag;
-
-            /* Receive the message */
-            const int rv_recv = MPI_Recv(inter_msgs.back().permitted_errors.data(), num_elements, MPI_CMC_BFLOAT16_T, source_rank, msg_tag, shm_comm, MPI_STATUS_IGNORE);
-            MPICheckError(rv_recv);
+            /* Store the count and the displacement for each node-local block */
+            block_lens[node_idx].push_back(static_cast<int>(count));
+            block_displs[node_idx].push_back(static_cast<MPI_Aint>(offset * sizeof(bfloat16_t)));
         }
 
-        /* Afterwards, we append the message from this root rank to be sent as well */
-        if (global_proc_offset > std::numeric_limits<int>::max())
+        /* Craete a blocked data type for sending the node local data */
+        std::vector<MPI_Datatype> node_types(root_shm_comm_size, MPI_DATATYPE_NULL);
+        std::vector<MPI_Request> requests(root_shm_comm_size, MPI_REQUEST_NULL);
+
+        /* Same loop order on every root, so the collectives match up */
+        for (int rank_smc_idx{0}; rank_smc_idx < root_shm_comm_size; ++rank_smc_idx)
         {
-            cmc_err_msg("The error mesh is too large to be communicated in the implemented fashion.");
+            if (block_lens[rank_smc_idx].empty())
+            {
+                continue;
+            }
+
+            /* Create the blocked data type for the broadcast for this node's data */
+            const int rv_create_hidxed = MPI_Type_create_hindexed(static_cast<int>(block_lens[rank_smc_idx].size()), block_lens[rank_smc_idx].data(),
+                                                                  block_displs[rank_smc_idx].data(), CMC_MPI_BFLOAT16_T, &node_types[rank_smc_idx]);
+            MPICheckError(rv_create_hidxed);
+
+            const int rv_type_commit = MPI_Type_commit(&node_types[rank_smc_idx]);
+            MPICheckError(rv_type_commit);
+
+            /* The root rank of each node in the shared memory communicators broadcasts the node-local data to the other nodes and they receive it 
+             * directly in the shared window at the coorect offsets */
+            const int rv_ibcast = MPI_Ibcast(this->uniform_permitted_abs_errors_, 1, node_types[rank_smc_idx], rank_smc_idx, root_shm_comm, &requests[rank_smc_idx]);
+            MPICheckError(rv_ibcast);
         }
-        inter_msgs.emplace_back();
-        inter_msgs.back().permitted_errors = recursively_refined_errors;
-        inter_msgs.back().tag = static_cast<int>(global_proc_offset);
+
+        /* Wait until all of the requests have completed */
+        const int rv_wall = MPI_Waitall(static_cast<int>(requests.size()), requests.data(), MPI_STATUSES_IGNORE);
+        MPICheckError(rv_wall);
+
+        /* Free the created data type of each node */
+        for (auto& type : node_types)
+        {
+            if (type != MPI_DATATYPE_NULL)
+            {
+                const int rv_type_free = MPI_Type_free(&type);
+                MPICheckError(rv_type_free);
+            }
+        }
     }
 
-    /* The processes can put their data of the local permitted absolute errrors into the shared memory window already */
-    std::copy_n(recursively_refined_errors.data(), proc_offset, shared_permitted_abs_error_ptr + global_proc_offset);
-
-
-    #if 1
-
-    /* The root rank from the shared memory communicators is busy receiving the data,
-     * therefore, the other ranks put the data regarding the tree element counts and the levels into the windows */
+    /* Put the data regarding the tree element counts and the levels into the windows */
     if (shm_size > 1 && shm_rank != kShmCommRootRank)
     {
         /* Determine the intervals the the processes need to write to */
@@ -1709,119 +1758,16 @@ ErrorMesh::CreateErrorMesh(t8_forest_t init_mesh, const std::vector<ErrorDomain>
             this->tree_elem_offsets_[tree_idx] = tree_offset_count;
             tree_offset_count += exchanged_global_tree_offsets[tree_idx];
         }
+
         /* Store the overall element count at last */
         this->tree_elem_offsets_[num_global_trees] = tree_offset_count;
     }
 
-    #else
-    //Let only the root rank write the data in any case
-    if (shm_rank == kShmCommRootRank)
-    {
-        cmc_assert(static_cast<size_t>(num_global_trees) == exchanged_global_tree_offsets.size());
-        cmc_assert(static_cast<size_t>(num_global_trees) == max_present_refinement_level_per_tree.size());
-
-        /* Only the root rank is available and puts the data into the windows */
-        std::copy_n(max_present_refinement_level_per_tree.data(), num_global_trees, this->uniform_tree_levels_);
-
-        /* Compute and store the tree offset table */
-        uint64_t tree_offset_count{0};
-        for (int tree_idx{0}; tree_idx < num_global_trees; ++tree_idx)
-        {
-            this->tree_elem_offsets_[tree_idx] = tree_offset_count;
-            tree_offset_count += exchanged_global_tree_offsets[tree_idx];
-        }
-        /* Store the overall element count at last */
-        this->tree_elem_offsets_[num_global_trees] = tree_offset_count;
-    }
-    
-    #endif
-
-    /* Stop before moving onto sending the data via the inter-communicator */
-    const int rv_barrier_send = MPI_Barrier(comm);
-    MPICheckError(rv_barrier_send);
-
-    if (kParticipateInInterCommunication)
-    {
-        std::vector<MPI_Request> requests_inter_msgs;
-        requests_inter_msgs.reserve(root_shm_comm_size - 1);
-
-        int msg_idx{0};
-
-        /* Share the data on the root ranks of the intra communicators on write it into the shared memory window */
-        for (auto inter_msg_iter = inter_msgs.begin(); inter_msg_iter != inter_msgs.end(); ++inter_msg_iter)
-        {
-            /* Send the message to all other root processes of the intra-communicators */
-            for (int root_shm_rank_idx{0}; root_shm_rank_idx < root_shm_comm_size; ++root_shm_rank_idx)
-            {
-                if (root_shm_rank_idx != root_shm_comm_rank) [[likely]]
-                {
-                    /* Create a new request */
-                    requests_inter_msgs.emplace_back();
-
-                    /* Send the message non-blocking */
-                    const int rv_isend_inter_msg = MPI_Isend(inter_msg_iter->permitted_errors.data(), inter_msg_iter->permitted_errors.size(), MPI_CMC_BFLOAT16_T, root_shm_rank_idx, inter_msg_iter->tag, root_shm_comm, &requests_inter_msgs[msg_idx]);
-                    MPICheckError(rv_isend_inter_msg);
-
-                    /* Update the message count */
-                    ++msg_idx;
-                }
-            }
-        }
-
-        /* Impose to a barrier to be able to receive all messages afterwards */
-        const int rv_barrier_stage_inter_msgs = MPI_Barrier(root_shm_comm);
-        MPICheckError(rv_barrier_stage_inter_msgs);
-
-        /* Receive all messages and copy them into the shared memory window */
-        bool continue_receiving = true;
-
-        /* Start receiving the messages into the shared memory window */
-        while(continue_receiving)
-        {
-            /* Check if there is a message to receive */
-            int is_message_waiting{0};
-            MPI_Status status;
-            const int rv_probe_ret_val = MPI_Iprobe(MPI_ANY_SOURCE, MPI_ANY_TAG, root_shm_comm, &is_message_waiting, &status);
-            MPICheckError(rv_probe_ret_val);
-
-            /* If there is a message, we receive it */
-            if (is_message_waiting)
-            {
-                /* Get the count permitted abs errors */
-                int count{0};
-                const int rv_count_inter_msg = MPI_Get_count(&status, MPI_CMC_BFLOAT16_T, &count);
-                MPICheckError(rv_count_inter_msg);
-
-                /* The global offset is given as the tag */
-                const int proc_offset = status.MPI_TAG;
-                const int source_rank = status.MPI_SOURCE;
-
-                /* Define the pointer to the shared memory window to the correct position */
-                bfloat16_t* recv_data_ptr = shared_permitted_abs_error_ptr + proc_offset;
-
-                /* Receive the actual message */
-                const int rv_recv_inter_msg = MPI_Recv(recv_data_ptr, count, MPI_CMC_BFLOAT16_T, source_rank, proc_offset, root_shm_comm, MPI_STATUS_IGNORE);
-                MPICheckError(rv_recv_inter_msg);
-            }
-
-            /* Update the loop flag, we continue until no more messages are queued */
-            continue_receiving = is_message_waiting;
-        }
-    }
-
-    /* Next, we synchronize the windows */
-    const int rv_sync_win_abs_errors = MPI_Win_sync(this->window_uniform_permitted_abs_errors_);
-    MPICheckError(rv_sync_win_abs_errors);
-
-    const int rv_sync_win_offsets = MPI_Win_sync(this->window_tree_elem_offsets_);
-    MPICheckError(rv_sync_win_offsets);
-
-    const int rv_sync_win_levels = MPI_Win_sync(this->window_uniform_tree_levels_);
-    MPICheckError(rv_sync_win_levels);
-
-    /* Impose a global barrier after the global permitted abs errors have been reproduced in shared memeory windows */
-    const int rv_barrier_replicated = MPI_Barrier(comm);
-    MPICheckError(rv_barrier_replicated);
+    /* Synchronize all shared memory windows */
+    SynchronizeSharedWindows({this->window_uniform_permitted_abs_errors_,
+                              this->window_tree_elem_offsets_,
+                              this->window_uniform_tree_levels_},
+                             shm_comm);
 
     /** At this moment, each shared memory communicator has a window with the global absolute permitted errors,
      * the tree levels and the tree element counts replicated **/
@@ -1869,8 +1815,8 @@ ErrorMesh::CreateErrorMesh(t8_forest_t init_mesh, const std::vector<ErrorDomain>
     {
         gathered_coarse_error_data = std::vector<bfloat16_t>(num_coarse_error_mesh_global_elems);
     }
-    const int rv_coarse_error_mesh_data = MPI_Gatherv(local_permitted_abs_errors.data(), num_local_elems_coarse_error_mesh, MPI_CMC_BFLOAT16_T,
-                                                      gathered_coarse_error_data.data(), coarse_error_mesh_byte_offsets.data(), gather_v_displ.data(), MPI_CMC_BFLOAT16_T,
+    const int rv_coarse_error_mesh_data = MPI_Gatherv(local_permitted_abs_errors.data(), num_local_elems_coarse_error_mesh, CMC_MPI_BFLOAT16_T,
+                                                      gathered_coarse_error_data.data(), coarse_error_mesh_byte_offsets.data(), gather_v_displ.data(), CMC_MPI_BFLOAT16_T,
                                                       kCommRootRank, comm);
     MPICheckError(rv_coarse_error_mesh_data);
 
@@ -1938,22 +1884,16 @@ inline void
 ErrorMesh::DestructErrorMeshCollectively()
 {
     /** Free the MPI Windows **/
-    
-    /* Impose a barrier to finish all outstanding reads */
-    const int rv_shm_barrier = MPI_Barrier(this->shm_comm_);
-    MPICheckError(rv_shm_barrier);
-
-    /* Free the allocated window */
-    const int rv_win_free_errors = MPI_Win_free(&(this->window_uniform_permitted_abs_errors_));
-    MPICheckError(rv_win_free_errors);
+    /* Free the permitted errors */
+    FreeNodeSharedArray(this->window_uniform_permitted_abs_errors_);
     this->uniform_permitted_abs_errors_ = nullptr;
 
-    const int rv_win_free_tree_elem_counts = MPI_Win_free(&(this->window_tree_elem_offsets_));
-    MPICheckError(rv_win_free_tree_elem_counts);
+    /* Free the offsets for the trees */
+    FreeNodeSharedArray(this->window_tree_elem_offsets_);
     this->tree_elem_offsets_ = nullptr;
 
-    const int rv_win_free_tree_levels = MPI_Win_free(&(this->window_uniform_tree_levels_));
-    MPICheckError(rv_win_free_tree_levels);
+    /* Free the uniform levels of the trees */
+    FreeNodeSharedArray(this->window_uniform_tree_levels_);
     this->uniform_tree_levels_ = nullptr;
 
     /* Free the shared memory communicator */
