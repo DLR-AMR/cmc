@@ -8,6 +8,7 @@
 #include "utilities/cmc_bits_vector.hxx"
 #include "utilities/cmc_bits_vector_view.hxx"
 #include "utilities/cmc_error_domain.hxx"
+#include "amr/cmc_amr_compression_utils.hxx"
 
 #include <t8_forest/t8_forest_partition.h>
 
@@ -821,6 +822,9 @@ CollectMeshEncodingOnTheRootRank(const std::vector<uint64_t>& num_local_elems_pe
         elems_per_level.push_back(global_elems_level);
     }
 
+    /* Declare the global mesh encoding */
+    std::vector<uint64_t> global_mesh_encoding;
+
     if (comm_rank != kRootRank)
     {
         /* Count overall length of accumulated message */
@@ -844,13 +848,56 @@ CollectMeshEncodingOnTheRootRank(const std::vector<uint64_t>& num_local_elems_pe
         MPICheckError(rv_send);
     } else
     {
-        /* Allocate a vector collecting the messages from the other ranks */
+        /* Compute the number of bytes for the global level-wise mesh encoding */
+        uint64_t mesh_encoding_vals{0};
+        for (int lvl_idx{0}; lvl_idx < num_levels; ++lvl_idx)
+        {
+            mesh_encoding_vals += (elems_per_level[lvl_idx] / (sizeof(uint64_t) * cmc::bits::kCharBit) + (elems_per_level[lvl_idx] % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0));
+        }
+
+        /* Allocate mesh encoding */
+        global_mesh_encoding.resize(mesh_encoding_vals, uint64_t{0});
+
+        /* Process the root rank local mesh encoding */
+        uint64_t global_root_start_offset{0};
+        for (int lvl_idx{0}; lvl_idx < num_levels; ++lvl_idx)
+        {
+            /* Since, we are on the root rank  */
+            const int rank_access_idx = lvl_idx;
+            const uint64_t lvl_rank_num_elems = num_local_elems_per_level[rank_access_idx];
+
+            if (lvl_rank_num_elems > 0) [[likely]]
+            {
+                const uint64_t num_vals_to_copy = lvl_rank_num_elems / (sizeof(uint64_t) * cmc::bits::kCharBit) + (lvl_rank_num_elems % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0);
+                cmc_assert(offseted_level_mesh_encodings[lvl_idx].size() == num_vals_to_copy);
+
+                /** To ensure correctness, we always need to interleave the first and the last value in order to not overwrite the contents from the other ranks **/
+                /* Interleave the first value */
+                global_mesh_encoding[global_root_start_offset] |= offseted_level_mesh_encodings[lvl_idx].front();
+
+                /* Copy the intermediate values between start and end */
+                if (num_vals_to_copy >= 3)
+                {
+                    std::copy_n(std::next(offseted_level_mesh_encodings[lvl_idx].begin()), num_vals_to_copy - 2, std::next(global_mesh_encoding.begin(), global_root_start_offset + 1));
+                }
+
+                /* Interleave the last value */
+                if (num_vals_to_copy >= 2)
+                {
+                    global_mesh_encoding[global_root_start_offset + num_vals_to_copy - 1] |= offseted_level_mesh_encodings[lvl_idx].back();
+                }
+            }
+
+            /* Update the offset to the start of the next level */
+            global_root_start_offset += elems_per_level[lvl_idx] / (sizeof(uint64_t) * cmc::bits::kCharBit) + (elems_per_level[lvl_idx] % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0);
+        }
+
+        /* Now, we receive the messsages from the other ranks */
         const int num_expected_msgs = comm_size - 1;
 
-        std::vector<std::vector<uint64_t>> recv_messages(num_expected_msgs);
-        recv_messages.reserve(num_expected_msgs);
+        /* Declare a vector to receive the messages */
+        std::vector<uint64_t> recv_msg;
 
-        /* Receive all messages from the other ranks collecting their process-local mesh encoding for all levels */
         for (int msg_idx{0}; msg_idx < num_expected_msgs; ++msg_idx)
         {
             /* Wait for a message to be received  */
@@ -867,79 +914,72 @@ CollectMeshEncodingOnTheRootRank(const std::vector<uint64_t>& num_local_elems_pe
             MPICheckError(rv_count);
 
             /* Allocate the vector */
-            recv_messages[source_rank - 1] = std::vector<uint64_t>(num_elements);
+            recv_msg = std::vector<uint64_t>(num_elements);
 
             /* Receive the message */
-            const int rv_recv = MPI_Recv(recv_messages[source_rank - 1].data(), num_elements, MPI_UINT64_T, source_rank, kTagErrorMeshEncoding, comm, MPI_STATUS_IGNORE);
+            const int rv_recv = MPI_Recv(recv_msg.data(), num_elements, MPI_UINT64_T, source_rank, kTagErrorMeshEncoding, comm, MPI_STATUS_IGNORE);
             MPICheckError(rv_recv);
-        }
-        
-        /* After all expeceted messages have been received, we process them and create the global level-wise mesh encoding */
 
-        /* Compute the number of bytes for the global level-wise mesh encoding */
-        uint64_t mesh_encoding_vals{0};
-        for (int lvl_idx{0}; lvl_idx < num_levels; ++lvl_idx)
-        {
-            mesh_encoding_vals += (elems_per_level[lvl_idx] / (sizeof(uint64_t) * cmc::bits::kCharBit) + (elems_per_level[lvl_idx] % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0));
-        }
+            uint64_t global_start_offset = 0;
+            uint64_t intra_msg_offset{0};
 
-        /* Allocate mesh encoding */
-        std::vector<uint64_t> global_mesh_encoding;
-        global_mesh_encoding.reserve(mesh_encoding_vals);
-
-        std::vector<uint64_t> level_rank_offsets(comm_size - 1, 0);
-
-        for (int lvl_idx{0}; lvl_idx < num_levels; ++lvl_idx)
-        {
-            uint64_t current_elem_offset{0};
-
-            /* Copy the root-local part into the global mesh encoding */
-            std::copy_n(offseted_level_mesh_encodings[lvl_idx].begin(), offseted_level_mesh_encodings[lvl_idx].size(), std::back_inserter(global_mesh_encoding));
-            
-            /* Update the offset by the root local elements */
-            current_elem_offset += num_local_elems_per_level[lvl_idx];
-
-            /* Iterate over the root level from all other ranks and append their encodings */
-            for (int rank_idx{1}; rank_idx < comm_size; ++rank_idx)
+            /* Processs the message */
+            for (int lvl_idx{0}; lvl_idx < num_levels; ++lvl_idx)
             {
-                const int access_idx = rank_idx * num_levels + lvl_idx;
+                uint64_t current_elem_offset{0};
+                /* Iterate over the level from all other ranks and append their encodings */
+                for (int rank_idx{0}; rank_idx < source_rank; ++rank_idx)
+                {
+                    /* Compute the access index for this level on this rank */
+                    const int access_idx = rank_idx * num_levels + lvl_idx;
+                    /* Get the number of bits/elements on this level for this rank */
+                    const uint64_t lvl_other_rank_num_elems = num_local_elems_per_level[access_idx];
 
-                const uint64_t lvl_rank_num_elems = num_local_elems_per_level[access_idx];
+                    /* Update the element offset */
+                    current_elem_offset += lvl_other_rank_num_elems;
+                }
+
+                /* Now, we have reached the correct offset for this rank's message on this level */
+                const int rank_access_idx = source_rank * num_levels + lvl_idx;
+                const uint64_t lvl_rank_num_elems = num_local_elems_per_level[rank_access_idx];
 
                 if (lvl_rank_num_elems > 0) [[likely]]
                 {
                     const uint64_t lvl_rank_bits = lvl_rank_num_elems + (current_elem_offset % (sizeof(uint64_t) * cmc::bits::kCharBit));
-                    uint64_t start_idx{0};
-                    uint64_t num_vals_to_copy = lvl_rank_bits / (sizeof(uint64_t) * cmc::bits::kCharBit) + (lvl_rank_bits % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0);
+                    const uint64_t num_vals_to_copy = lvl_rank_bits / (sizeof(uint64_t) * cmc::bits::kCharBit) + (lvl_rank_bits % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0);
 
-                    /* Check whether we need to interleave the first value */
-                    if (current_elem_offset % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0) [[likely]]
+                    const uint64_t global_encoding_start_offset = global_start_offset + current_elem_offset / (sizeof(uint64_t) * cmc::bits::kCharBit);
+
+                    /** To ensure correctness, we always need to interleave the first and the last value in order to not overwrite the contents from the other ranks **/
+                    /* Interleave the first value */
+                    global_mesh_encoding[global_encoding_start_offset] |= recv_msg[intra_msg_offset];
+
+                    /* Copy the intermediate values between start and end */
+                    if (num_vals_to_copy >= 3)
                     {
-                        /* Interleave the first byte */
-                        global_mesh_encoding.back() |= recv_messages[rank_idx - 1].operator[](level_rank_offsets[rank_idx - 1]);
-                        start_idx = 1;
-                        --num_vals_to_copy;
+                        std::copy_n(&(recv_msg[intra_msg_offset + 1]), num_vals_to_copy - 2, std::next(global_mesh_encoding.begin(), global_encoding_start_offset + 1));
                     }
 
-                    if (num_vals_to_copy > 0) [[likely]]
+                    /* Interleave the last value */
+                    if (num_vals_to_copy >= 2)
                     {
-                        /* Copy the remaining bytes over */
-                        std::copy_n(&(recv_messages[rank_idx - 1].operator[](level_rank_offsets[rank_idx - 1] + start_idx)), num_vals_to_copy, std::back_inserter(global_mesh_encoding));
+                        global_mesh_encoding[global_encoding_start_offset + num_vals_to_copy - 1] |= recv_msg[intra_msg_offset + num_vals_to_copy - 1];
                     }
 
                     /* Update the element offset */
                     current_elem_offset += lvl_rank_num_elems;
 
-                    /* Store the offset of this rank for the next level */
-                    level_rank_offsets[rank_idx - 1] += (lvl_rank_bits / (sizeof(uint64_t) * cmc::bits::kCharBit) + (lvl_rank_bits % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0));
+                    /* Update the intra msg offset for the next level */
+                    intra_msg_offset += (lvl_rank_bits / (sizeof(uint64_t) * cmc::bits::kCharBit) + (lvl_rank_bits % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0));
                 }
+
+                /* Update the offset to the start of the next level */
+                global_start_offset += elems_per_level[lvl_idx] / (sizeof(uint64_t) * cmc::bits::kCharBit) + (elems_per_level[lvl_idx] % (sizeof(uint64_t) * cmc::bits::kCharBit) != 0 ? 1 : 0);
             }
         }
-
-        return std::make_pair(std::move(global_mesh_encoding), std::move(elems_per_level));
     }
 
-    return std::make_pair(std::vector<uint64_t>(), std::move(elems_per_level));
+    return std::make_pair(global_mesh_encoding, std::move(elems_per_level));
 }
 
 inline std::tuple<t8_forest_t, std::vector<uint64_t>, std::vector<uint64_t>, int>
