@@ -6,8 +6,8 @@
 #include "utilities/cmc_bits_stream_decoder.hxx"
 #include "utilities/cmc_huffman_coder.hxx"
 
-#include "amr/lossy/trixi/cmc_par_multi_res_extraction_idw.hxx"
-#include "amr/lossy/trixi/cmc_par_multi_res_decompression_idw.hxx"
+#include "amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw.hxx"
+#include "amr/lossy/trixi/cmc_specf_par_multi_res_decompression_idw.hxx"
 
 #include <t8_cmesh/t8_cmesh_examples.h>
 #include <t8_schemes/t8_default/t8_default.hxx>

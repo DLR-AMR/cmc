@@ -116,8 +116,6 @@ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/amr/lossy
 
 # Lossy AMR compressor needs MPI and t8code
 install(FILES
-    amr/lossy/trixi/cmc_par_multi_res_extraction_idw.hxx 
-    amr/lossy/trixi/cmc_par_multi_res_decompression_idw.hxx 
     amr/lossy/trixi/cmc_par_multi_res_util.hxx 
     amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw.hxx 
     amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw.txx 
