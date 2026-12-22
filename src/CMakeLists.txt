@@ -28,6 +28,7 @@ install(FILES
     utilities/cmc_error_domain.hxx 
     utilities/cmc_error_domain_functions.hxx 
     utilities/cmc_idw_interpolation_util.hxx 
+    utilities/cmc_compression_schema.hxx 
 DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/utilities
 )
 
@@ -79,11 +80,27 @@ install(FILES
 DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/t8code
 )
 
+install(FILES
+    output/trixi/cmc_lagrange_elem_traits.hxx 
+    output/trixi/cmc_lagrange_interpolation.hxx 
+    output/trixi/cmc_pvtu_writer.hxx 
+    output/trixi/cmc_t8code_mesh_adapter.hxx 
+    output/trixi/cmc_vtk_lagrange_writer.hxx 
+    output/trixi/cmc_vtu_writer.hxx
+DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/output/trixi
+)
+
 #End if configured with t8code
 endif()
 
 ######## WITH T8CODE AND MPI
 if (CMC_WITH_T8CODE AND CMC_ENABLE_MPI)
+
+install(FILES
+    amr/cmc_amr_compression_utils.hxx 
+DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/amr
+)
+
 # Lossy AMR compressor needs MPI and t8code
 install(FILES
     amr/lossy/cmc_par_multi_res_extraction_util.hxx 
@@ -102,6 +119,19 @@ install(FILES
     amr/lossy/trixi/cmc_par_multi_res_extraction_idw.hxx 
     amr/lossy/trixi/cmc_par_multi_res_decompression_idw.hxx 
     amr/lossy/trixi/cmc_par_multi_res_util.hxx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw.hxx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem_2_4.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_intra_elem_2_6.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_extraction_idw_output.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_decompression_idw_input.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_decompression_idw_intra_elem_2_4.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_decompression_idw_intra_elem_2_6.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_decompression_idw_intra_elem.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_decompression_idw_util.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_decompression_idw.txx 
+    amr/lossy/trixi/cmc_specf_par_multi_res_decompression_idw.hxx
 DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/amr/lossy/trixi
 )
 
