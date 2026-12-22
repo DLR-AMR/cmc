@@ -747,7 +747,7 @@ CompressionVariable<T, DIM>::WriteCompressedData(const std::string& file_name)
     header.push_back(cmc::bits::ConvertToBigEndian<uint64_t>(static_cast<uint64_t>(DIM)));
 
     /* Store the compression scheme */
-    header.push_back(cmc::bits::ConvertToBigEndian<uint64_t>(static_cast<uint64_t>(CompressionSchema::ParallelMultiResExtraction)));
+    header.push_back(cmc::bits::ConvertToBigEndian<uint64_t>(static_cast<uint64_t>(CompressionSchema::PatchNearLosslessMultiResExtraction)));
 
     /* Store the number of compression levels */
     header.push_back(cmc::bits::ConvertToBigEndian<uint64_t>(static_cast<uint64_t>(this->levelwise_encoded_data_.size())));

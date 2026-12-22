@@ -7,7 +7,17 @@ namespace cmc
 enum CompressionSchema
 {
     CompressionSchemaUndefined,
-    PatchMultiResExtraction,
+    PatchLossyIDWMultiResExtraction,
+    PatchLossyRBFMultiResExtraction,
+    PatchLossyRBF2DExtMultiResExtraction,
+    PatchLosslessMultiResExtraction,
+    PatchNearLosslessMultiResExtraction,
+    PatchLosslessPCP4MultiResExtraction,
+    ParallelNearLosslessFastMultiResExtraction,
+    ParallelLosslessMultiResExtraction,
+    ParallelLossyRBFMultiResExtraction,
+    ParallelLossyIDWMultiResExtraction,
+    ParallelLossyIDWMultiDataMultiResExtraction,
     ParallelMultiResExtraction
 };
 

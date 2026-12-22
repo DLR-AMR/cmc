@@ -891,7 +891,7 @@ CompressionVariable<T, DIM>::WriteCompressedData(const std::string& file_name)
     header.push_back(cmc::bits::ConvertToBigEndian<uint64_t>(static_cast<uint64_t>(DIM)));
 
     /* Store the compression scheme */
-    header.push_back(cmc::bits::ConvertToBigEndian<uint64_t>(static_cast<uint64_t>(CompressionSchema::ParallelMultiResExtraction)));
+    header.push_back(cmc::bits::ConvertToBigEndian<uint64_t>(static_cast<uint64_t>(CompressionSchema::PatchLossyIDWMultiResExtraction)));
 
     /* Store the permitted absolute error */
     const uint64_t abs_permitted_error = static_cast<uint64_t>(TransformToUInteger<float>(this->abs_error_));

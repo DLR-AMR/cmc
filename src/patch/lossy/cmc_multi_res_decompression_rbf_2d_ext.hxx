@@ -72,6 +72,11 @@ ConstructCompressionInfoStruct(const std::vector<uint64_t>& encoded_preamble)
     info.compression_scheme = cmc::bits::ConvertBigEndianToNativeEndianness<uint64_t>(*(start_ptr + offset));
     ++offset;
 
+    if (static_cast<CompressionSchema>(info.compression_scheme) != CompressionSchema::PatchLossyRBF2DExtMultiResExtraction)
+    {
+        cmc_err_msg("The compressed data is in form of the scheme: ", info.compression_scheme, " which is not supported by this decompressor!");
+    }
+
     info.permitted_abs_error = cmc::bits::ConvertBigEndianToNativeEndianness<uint64_t>(*(start_ptr + offset));
     ++offset;
 
@@ -123,6 +128,11 @@ DecodeCompressionInfoStruct(CompressionInfoStruct& encoded_info)
 
     encoded_info.compression_scheme = cmc::bits::ConvertBigEndianToNativeEndianness<uint64_t>(*(encoded_info.header_data.data() + offset));
     ++offset;
+
+    if (static_cast<CompressionSchema>(encoded_info.compression_scheme) != CompressionSchema::PatchLossyRBF2DExtMultiResExtraction)
+    {
+        cmc_err_msg("The compressed data is in form of the scheme: ", encoded_info.compression_scheme, " which is not supported by this decompressor!");
+    }
 
     encoded_info.permitted_abs_error = cmc::bits::ConvertBigEndianToNativeEndianness<uint64_t>(*(encoded_info.header_data.data() + offset));
     ++offset;

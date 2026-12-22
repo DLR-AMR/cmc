@@ -1112,7 +1112,7 @@ CompressionVariable<T, DIM>::AppendVariableHeaderToStream(std::vector<uint64_t>&
     stream.push_back(cmc::bits::ConvertToBigEndian<SizeType>(static_cast<SizeType>(this->comm_size_)));
 
     /* Store the compression scheme */
-    stream.push_back(cmc::bits::ConvertToBigEndian<SizeType>(static_cast<SizeType>(CompressionSchema::ParallelMultiResExtraction)));
+    stream.push_back(cmc::bits::ConvertToBigEndian<SizeType>(static_cast<SizeType>(CompressionSchema::ParallelLossyIDWMultiResExtraction)));
 
     /* Store the number of mesh compresion levels */
     stream.push_back(cmc::bits::ConvertToBigEndian<SizeType>(static_cast<SizeType>(mesh_compression_levels)));
