@@ -490,8 +490,6 @@ Compressor::CollectMeshEncodingOnTheRootRank(const std::vector<uint64_t>& global
     this->num_elements_per_level_.clear();
     this->num_elements_per_level_.reserve(this->coarsening_indications_.size());
 
-    //cmc_assert(num_levels >= 1);
-
     for (int lvl_idx{0}; lvl_idx < num_levels; ++lvl_idx)
     {
         uint64_t global_elems_level{0};
