@@ -6,7 +6,8 @@
 
 namespace cmc
 {
-/* The minimum initilization only initializes MPI if available, the default initialization additionally initializes SC and t8code if available. */
+/* The minimum initializes no components besides cmc.
+ * The default initialization additionally initializes SC, t8code, and MPI if available. */
 constexpr bool kMinimumInitialization = false;
 constexpr bool kDefaultInitialization = true;
 
